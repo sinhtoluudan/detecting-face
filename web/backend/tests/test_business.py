@@ -295,6 +295,34 @@ def test_hr_cannot_escalate(client,login):
     assert client.post('/api/users',json=b).status_code==403
 
 
+def test_shift_list_shows_only_the_profile_shift_to_employees_and_managers(client, login):
+    def listed_shifts():
+        response = client.get('/api/shifts')
+        assert response.status_code == 200, response.text
+        return [shift['id'] for shift in response.json()]
+
+    login('employee')
+    assert listed_shifts() == ['shift-office']
+    login('manager')
+    assert listed_shifts() == ['shift-office']
+
+    login('admin')
+    extra = post(client, '/shifts', shift_payload(name='Ca riêng nhân viên'))
+    assert set(listed_shifts()) == {'shift-office', 'shift-night', extra['id']}
+    for username, shift_id in (('employee', extra['id']), ('manager', 'shift-night')):
+        person = store.db.users.find_one({'_id': 'user-' + username})
+        values = {key: person[key] for key in ('code', 'name', 'username', 'role', 'department_id', 'joined_date')}
+        response = client.put('/api/users/' + person['_id'], json={**values, 'default_shift_id': shift_id})
+        assert response.status_code == 200, response.text
+
+    login('employee')
+    assert listed_shifts() == [extra['id']]
+    login('manager')
+    assert listed_shifts() == ['shift-night']
+    login('hr')
+    assert set(listed_shifts()) == {'shift-office', 'shift-night', extra['id']}
+
+
 def test_shift_validation_and_snapshot(client,login):
     login()
     assert client.post('/api/shifts',json=shift_payload(end='08:00')).status_code==422
@@ -542,7 +570,9 @@ def test_month_close_refuses_pending_requests_and_missing_out(client,login):
     assert client.post('/api/reports/'+month+'/close',json={'reason':'Kiểm tra dữ liệu'}).status_code==409
 
 
-def test_login_rate_limit(client):
+def test_login_rate_limit(client, monkeypatch):
+    current = store.now()
+    monkeypatch.setattr(store, 'now', lambda: current)
     for _ in range(10):
         assert client.post('/api/auth/login',json={'username':'missing','password':'bad'}).status_code==401
     assert client.post('/api/auth/login',json={'username':'missing','password':'bad'}).status_code==429

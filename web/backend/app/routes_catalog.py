@@ -164,6 +164,10 @@ def delete_department(id: str,user=Depends(hr)):
 
 @router.get('/shifts')
 def shifts(user=Depends(current_user)):
+    if user['role'] in ('manager', 'employee'):
+        profile = default_shift_profiles([user]).get(user['_id'])
+        return [profile[1]] if profile else []
+
     rows = list(store.db.shifts.find().sort('name', 1))
     morning = morning_shift(rows)
     return [{**store.public(shift), 'is_default': bool(morning and shift['_id'] == morning['_id'])} for shift in rows]
