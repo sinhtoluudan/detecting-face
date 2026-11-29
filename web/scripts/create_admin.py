@@ -5,6 +5,7 @@ from getpass import getpass
 from datetime import date
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'backend'))
 from app import database as store
+from app.schemas import MIN_PASSWORD_LENGTH, UserInput
 from app.security import password_hash
 
 
@@ -14,9 +15,8 @@ def main():
         raise SystemExit('Đã có tài khoản Admin. Đăng nhập để quản lý tài khoản; script không ghi đè.')
     name=input('Họ tên Admin: ').strip()
     username=input('Tên đăng nhập: ').strip().lower()
-    password=getpass('Mật khẩu (ít nhất 10 ký tự): ')
+    password=getpass(f'Mật khẩu (ít nhất {MIN_PASSWORD_LENGTH} ký tự): ')
     confirm=getpass('Nhập lại mật khẩu: ')
-    from app.schemas import UserInput
     values=UserInput(code='ADMIN001',name=name,username=username,password=password,role='admin',joined_date=date.today())
     if password!=confirm:
         raise SystemExit('Hai mật khẩu không khớp')

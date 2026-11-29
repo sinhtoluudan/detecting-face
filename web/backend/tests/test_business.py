@@ -4,7 +4,8 @@ import pytest
 from openpyxl import load_workbook
 from fastapi import HTTPException
 from app import database as store, config
-from app.calculations import bounds, calculate
+from app.calculations import CHECKOUT_WINDOW, bounds, calculate
+from app.security import audit
 from app.services import punch
 
 
@@ -57,7 +58,126 @@ def test_manager_scope(client,login):
     login('manager')
     ids=[x['id'] for x in client.get('/api/users').json()]
     assert 'user-employee' in ids and 'user-tuan' not in ids
+    assert client.get('/api/departments').status_code == 403
+    labels = client.get('/api/departments/labels').json()
+    assert labels and all(set(label) == {'id', 'name'} for label in labels)
+    assert {label['id'] for label in labels} == {store.db.users.find_one({'_id': 'user-employee'})['department_id']}
     assert client.post('/api/assignments',json={'user_ids':['user-tuan'],'shift_id':'shift-office','start_date':today(),'end_date':today(),'weekdays':list(range(7))}).status_code==403
+    for reviewer in ('hr', 'admin'):
+        login(reviewer)
+        assert client.get('/api/departments').status_code == 200
+
+
+def test_manager_personal_attendance_excludes_team_punches_and_counts_local_dates(client, login, monkeypatch):
+    current = datetime(2026, 11, 1, 5, tzinfo=config.TZ)
+    monkeypatch.setattr(store, 'now', lambda: current)
+    login('manager')
+    manager_id = 'user-manager'
+    day = current.date().isoformat()
+    previous_day = '2026-10-31'
+    store.db.assignments.delete_many({'user_id': manager_id, 'date': {'$in': [day, previous_day]}})
+    store.db.attendance.delete_many({'user_id': manager_id})
+    night = store.db.shifts.find_one({'_id': 'shift-night'})
+    start, end, _ = bounds(previous_day, night)
+
+    def punch_for(user_id):
+        return {'_id': store.uid(), 'assignment_id': f'kiosk:{user_id}:{previous_day}:shift-night',
+                'user_id': user_id, 'date': previous_day, 'shift_id': 'shift-night', 'shift': store.public(night),
+                'check_in': start, 'check_out': None, 'source': 'face', 'kiosk_status': 'on_time'}
+
+    def read():
+        response = client.get('/api/attendance/personal')
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    coworker = {**punch_for('user-employee'), 'check_out': current}
+    store.db.attendance.insert_one(coworker)
+    personal = read()
+    assert personal['today']['status'] == 'not_checked_in'
+    assert personal['today']['check_in'] is None
+    assert len(personal['days']) == 7
+    assert all(d['check_ins'] == d['check_outs'] == 0 for d in personal['days'])
+
+    manager_punch = punch_for(manager_id)
+    store.db.attendance.insert_one(manager_punch)
+    working = read()['today']
+    assert working['status'] == 'working' and working['check_out'] is None
+    assert datetime.fromisoformat(working['check_in']) == start
+    current = end
+    assert read()['today']['status'] == 'pending_checkout'
+    current = end + CHECKOUT_WINDOW
+    assert read()['today']['status'] == 'missing_out'
+
+    checkout = end + timedelta(minutes=10)
+    store.db.attendance.update_one({'_id': manager_punch['_id']}, {'$set': {'check_out': checkout}})
+    personal = read()
+    assert personal['date'] == day
+    assert personal['today']['status'] == 'checked_out'
+    assert datetime.fromisoformat(personal['today']['check_out']) == checkout
+    assert personal['days'][-2:] == [
+        {'date': previous_day, 'check_ins': 1, 'check_outs': 0},
+        {'date': day, 'check_ins': 0, 'check_outs': 1},
+    ]
+
+    store.db.attendance.delete_one({'_id': manager_punch['_id']})
+    assert read()['today']['status'] == 'absent'
+    login('employee')
+    assert client.get('/api/attendance/personal').status_code == 403
+
+
+def test_employee_list_attendance_uses_punches_and_overnight_shifts(client, login, monkeypatch):
+    local_now = datetime(2026, 11, 1, 4, tzinfo=config.TZ)
+    monkeypatch.setattr(store, 'now', lambda: local_now)
+    login('manager')
+    night = store.db.shifts.find_one({'_id': 'shift-night'})
+    previous_day = '2026-10-31'
+    store.db.assignments.delete_many({
+        'user_id': 'user-manager', 'date': {'$in': [previous_day, local_now.date().isoformat()]},
+    })
+    start, end, _ = bounds(previous_day, night)
+    for username, checkout in [('employee', None), ('linh', local_now - timedelta(hours=1))]:
+        user_id = 'user-' + username
+        store.db.attendance.insert_one({
+            '_id': store.uid(), 'assignment_id': f'kiosk:{user_id}:{previous_day}:shift-night',
+            'user_id': user_id, 'date': previous_day, 'shift_id': 'shift-night',
+            'shift': store.public(night), 'check_in': start, 'check_out': checkout,
+            'source': 'face', 'kiosk_status': 'on_time',
+        })
+
+    assert all('attendance_today' not in row for row in client.get('/api/users').json())
+    response = client.get('/api/users', params={'include_attendance': True})
+    assert response.status_code == 200, response.text
+    statuses = {row['id']: row['attendance_today'] for row in response.json()}
+    assert statuses == {'user-employee': 'working', 'user-linh': 'checked_out', 'user-manager': 'not_checked_in'}
+    monkeypatch.setattr(store, 'now', lambda: end + timedelta(seconds=1))
+    rows = client.get('/api/users', params={'include_attendance': True}).json()
+    assert next(row for row in rows if row['id'] == 'user-employee')['attendance_today'] == 'pending_checkout'
+    monkeypatch.setattr(store, 'now', lambda: end + CHECKOUT_WINDOW)
+    rows = client.get('/api/users', params={'include_attendance': True}).json()
+    assert next(row for row in rows if row['id'] == 'user-employee')['attendance_today'] == 'missing_out'
+
+
+def test_missing_check_in_agrees_on_dashboard_and_employee_list(client, login, monkeypatch):
+    assignment = own_assignment()
+    day = assignment['date']
+    start, end, _ = bounds(day, assignment['shift'])
+    monkeypatch.setattr(store, 'now', lambda: start - timedelta(minutes=1))
+    login('admin')
+    store.db.requests.insert_one({
+        '_id': 'leave-today', 'user_id': 'user-hr', 'type': 'leave', 'status': 'approved',
+        'start_date': day, 'end_date': day, 'paid': True, 'leave_hours': 8,
+    })
+
+    for current, expected in ((start - timedelta(seconds=1), 'scheduled'),
+                              (start, 'not_checked_in'), (end, 'absent')):
+        monkeypatch.setattr(store, 'now', lambda: current)
+        dashboard = client.get('/api/dashboard', params={'month': day[:7]})
+        people = client.get('/api/users', params={'include_attendance': True})
+        assert dashboard.status_code == people.status_code == 200
+        rows = {row['user_id']: row['status'] for row in dashboard.json()['today_rows']}
+        statuses = {row['id']: row['attendance_today'] for row in people.json()}
+        assert rows['user-employee'] == statuses['user-employee'] == expected
+        assert rows['user-hr'] == statuses['user-hr'] == 'leave'
 
 
 def test_create_edit_lock_user(client,login):
@@ -68,9 +188,56 @@ def test_create_edit_lock_user(client,login):
     u=post(client,'/users',body)
     assert 'password_hash' not in u and 'password' not in u
     assert client.delete('/api/departments/'+department['id']).status_code==409
-    body['active']=False;body.pop('password')
+    body['code']=u['code'];body['active']=False;body.pop('password')
     assert client.put('/api/users/'+u['id'],json=body).status_code==200
     assert client.post('/api/auth/login',json={'username':'tester','password':'NewPassword@123'}).status_code==401
+
+
+def test_create_user_assigns_next_nv_code_and_explains_username_errors(client, login):
+    login('admin')
+    body = {
+        'name': 'Nguyễn Văn Mẫu', 'username': 'Nguyễn Văn Mẫu', 'password': 'NewPassword@123',
+        'joined_date': today(),
+    }
+    invalid = client.post('/api/users', json=body)
+    assert invalid.status_code == 422
+    assert 'chữ không dấu' in invalid.json()['detail'][0]['msg']
+
+    first = post(client, '/users', {**body, 'username': 'mau1'})
+    assert first['code'] == 'NV007'
+    assert first['name'] == body['name']
+
+    store.db.users.update_one({'_id': 'user-tuan'}, {'$set': {'code': 'nv0999', 'active': False}})
+    second = post(client, '/users', {**body, 'username': 'mau2', 'code': 'NV9999'})
+    assert second['code'] == 'NV1000'
+    duplicate = client.post('/api/users', json={**body, 'username': 'MAU2'})
+    assert duplicate.status_code == 409
+    assert duplicate.json()['detail'] == 'Tên đăng nhập này đã được sử dụng.'
+    assert post(client, '/users', {**body, 'username': 'mau3'})['code'] == 'NV1001'
+
+
+def test_audit_details_keep_safe_fields_and_resolve_old_demo_records(client, login):
+    login('admin')
+    actor = store.db.users.find_one({'_id': 'user-admin'})
+    attendance = store.db.attendance.find_one({'check_out': {'$ne': None}})
+    audit(actor, 'user.update', 'user-employee',
+          before={'profile': {'name': 'Tên cũ', 'password_hash': 'private'}},
+          after={'profile': {'name': 'Tên mới', 'vectors': [[1, 0]]}, 'password_changed': True})
+    written = store.db.audit.find_one({'action': 'user.update'})
+    assert written['before'] == {'profile': {'name': 'Tên cũ'}}
+    assert written['after'] == {'profile': {'name': 'Tên mới'}, 'password_changed': True}
+    store.db.audit.insert_one({
+        '_id': 'legacy-demo', 'action': 'demo.attendance', 'target': attendance['_id'],
+        'actor_name': actor['name'], 'created_at': store.now(),
+        'before': {'check_out': attendance['check_out'], 'metadata': [{'Token': 'private', 'note': 'Giờ cũ'}]},
+        'after': {'check_out': attendance['check_out'] + timedelta(minutes=10)},
+    })
+    response = client.get('/api/audit')
+    assert response.status_code == 200, response.text
+    entry = next(row for row in response.json() if row['id'] == 'legacy-demo')
+    assert entry['subject'] == {'user_id': attendance['user_id'], 'date': attendance['date']}
+    assert entry['before']['metadata'] == [{'note': 'Giờ cũ'}]
+    assert entry['before']['check_out'] != entry['after']['check_out']
 
 
 def test_hr_cannot_escalate(client,login):
@@ -128,16 +295,75 @@ def test_punch_duplicate_checkout(client,login,monkeypatch):
 def test_request_review_no_self(client,login):
     login('employee');r=post(client,'/requests',request_payload())
     assert client.post('/api/requests/'+r['id']+'/decision',json={'status':'approved','note':'Đồng ý'}).status_code==403
-    login('manager');post(client,'/requests/'+r['id']+'/decision',{'status':'approved','note':'Đồng ý nghỉ phép'})
+    login('hr');post(client,'/requests/'+r['id']+'/decision',{'status':'approved','note':'Đồng ý nghỉ phép'})
     assert client.post('/api/requests/'+r['id']+'/decision',json={'status':'approved','note':'Duyệt lại'}).status_code==409
     login('employee')
     report=client.get('/api/reports',params={'month':today()[:7]}).json()
     assert next(x for x in report['rows'] if x['date']==today())['paid_leave_minutes']==480
 
 
-def test_own_manager_request_requires_other_reviewer(client,login):
-    login('manager');r=post(client,'/requests',request_payload())
-    assert client.post('/api/requests/'+r['id']+'/decision',json={'status':'approved','note':'Đồng ý'}).status_code==403
+def test_leave_without_personal_assignment_can_be_approved_and_reported(client, login):
+    assignment = own_assignment()
+    day = assignment['date']
+    store.db.assignments.delete_one({'_id': assignment['_id']})
+    login('employee')
+    leave = post(client, '/requests', request_payload(start_date=day, end_date=day, reason='không'))
+    assert leave['status'] == 'pending'
+    assert client.post('/api/requests', json=request_payload(start_date=day, end_date=day)).status_code == 409
+    assert client.post('/api/requests', json=request_payload(type='remote', start_date=day, end_date=day)).status_code == 409
+
+    login('hr')
+    approved = post(client, '/requests/' + leave['id'] + '/decision', {'status': 'approved', 'note': 'Đồng ý nghỉ phép'})
+    assert approved['status'] == 'approved'
+    assert own_assignment(day=day) is None
+    login('employee')
+    report_response = client.get('/api/reports', params={'month': day[:7]})
+    assert report_response.status_code == 200, report_response.text
+    rows = [row for row in report_response.json()['rows'] if row['date'] == day]
+    assert len(rows) == 1
+    assert rows[0]['status'] == 'leave'
+    assert rows[0]['shift_id'] == 'shift-office'
+    assert rows[0]['paid_leave_minutes'] == 480
+    employees = client.get('/api/users', params={'include_attendance': True})
+    assert employees.json()[0]['attendance_today'] == 'leave'
+
+    store.db.assignments.insert_one(assignment)
+    rows = client.get('/api/reports', params={'month': day[:7]}).json()['rows']
+    assert [row['id'] for row in rows if row['date'] == day] == [assignment['_id']]
+
+
+def test_request_list_is_personal_and_review_is_separate(client, login):
+    month = {'month': today()[:7]}
+    roles = ('manager', 'employee', 'hr', 'admin')
+    own_ids = {}
+    for username in roles:
+        login(username)
+        own_ids[username] = post(client, '/requests', request_payload())['id']
+
+    decision = {'status': 'approved', 'note': 'Đồng ý nghỉ phép'}
+    for username in roles:
+        user = login(username)
+        own = client.get('/api/requests', params=month).json()
+        assert own_ids[username] in {row['id'] for row in own}
+        assert {row['user_id'] for row in own} == {user['id']}
+        dashboard = client.get('/api/dashboard', params=month).json()
+        assert dashboard['pending_requests'] == store.db.requests.count_documents({
+            'user_id': user['id'], 'status': 'pending'})
+        queue = client.get('/api/requests/review', params=month)
+        if username in ('hr', 'admin'):
+            assert queue.status_code == 200
+            assert {row['id'] for row in queue.json()}.issuperset(
+                request_id for name, request_id in own_ids.items() if name != username)
+            assert all(row['user_id'] != user['id'] for row in queue.json())
+        else:
+            assert queue.status_code == 403
+            assert client.post(f"/api/requests/{own_ids['hr']}/decision", json=decision).status_code == 403
+        assert client.post(f"/api/requests/{own_ids[username]}/decision", json=decision).status_code == 403
+
+    login('manager')
+    assert client.post(f"/api/requests/{own_ids['employee']}/decision", json=decision).status_code == 403
+    login('admin')
+    assert post(client, f"/requests/{own_ids['manager']}/decision", decision)['status'] == 'approved'
 
 
 def test_cancel_pending(client,login):
@@ -191,6 +417,28 @@ def test_untrusted_origin_and_password_change(client,login):
     post(client,'/auth/password',{'current_password':'TestPassword@123','new_password':'AnotherPassword@123'})
     assert client.get('/api/auth/me').status_code==401
     assert client.post('/api/auth/login',json={'username':'employee','password':'AnotherPassword@123'}).status_code==200
+
+
+def test_eight_character_passwords_work_for_create_edit_and_change(client, login):
+    login('admin')
+    details = {'name': 'Nhân viên mẫu', 'username': 'boundarypass', 'joined_date': today()}
+    assert client.post('/api/users', json={**details, 'password': 'Short@1'}).status_code == 422
+    created = post(client, '/users', {**details, 'password': 'Start@18'})
+    credentials = {'username': details['username']}
+    assert client.post('/api/auth/login', json={**credentials, 'password': 'Start@18'}).status_code == 200
+
+    login('admin')
+    path = '/api/users/' + created['id']
+    update = {**details, 'code': created['code']}
+    assert client.put(path, json={**update, 'password': 'Short@1'}).status_code == 422
+    assert client.put(path, json={**update, 'password': 'Next@128'}).status_code == 200
+    response = client.post('/api/auth/login', json={**credentials, 'password': 'Next@128'})
+    assert response.status_code == 200
+    client.headers['X-CSRF-Token'] = response.json()['csrf']
+    change = {'current_password': 'Next@128'}
+    assert client.post('/api/auth/password', json={**change, 'new_password': 'Short@1'}).status_code == 422
+    post(client, '/auth/password', {**change, 'new_password': 'Last@128'})
+    assert client.post('/api/auth/login', json={**credentials, 'password': 'Last@128'}).status_code == 200
 
 
 def test_calculation_night_break_overlap_and_approved_ot():

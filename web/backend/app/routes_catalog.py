@@ -1,19 +1,39 @@
 from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException
-from . import database as store
-from .schemas import UserInput, DepartmentInput, ShiftInput, AssignmentInput, HolidayInput
+from pymongo.errors import DuplicateKeyError
+from . import config, database as store
+from .schemas import MIN_PASSWORD_LENGTH, UserCreateInput, UserInput, DepartmentInput, ShiftInput, AssignmentInput, HolidayInput
 from .security import current_user, roles, visible_ids, require_visible, password_hash, audit
-from .services import get, check_open, dates, bounds, serialized, enriched_assignments
+from .services import get, check_open, dates, bounds, serialized, enriched_assignments, attendance_entries, select_today_attendance
 
 router = APIRouter(tags=['Nhân sự và lịch làm'])
 hr = roles('admin','hr')
 management = roles('admin','hr','manager')
 
 @router.get('/users')
-def users(user=Depends(current_user)):
+def users(include_attendance: bool = False, user=Depends(current_user)):
     ids = visible_ids(user)
     query = {} if ids is None else {'_id':{'$in':ids}}
-    return [store.public(x) for x in store.db.users.find(query, {'password_hash':0}).sort('code',1)]
+    people = [store.public(x) for x in store.db.users.find(query, {'password_hash':0}).sort('code',1)]
+    if include_attendance and people:
+        statuses = employee_attendance_today([person['id'] for person in people])
+        for person in people:
+            person['attendance_today'] = statuses.get(person['id'], 'not_checked_in')
+    return people
+
+
+def employee_attendance_today(user_ids):
+    current = store.now()
+    today = current.astimezone(config.TZ).date()
+    day = today.isoformat()
+    previous_day = (today - timedelta(days=1)).isoformat()
+    scope = {'user_id': {'$in': user_ids}}
+    leaves = list(store.db.requests.find({
+        **scope, 'type': 'leave', 'status': 'approved',
+        'start_date': {'$lte': day}, 'end_date': {'$gte': previous_day},
+    }))
+    entries = attendance_entries({**scope, 'date': {'$gte': previous_day, '$lte': day}}, leaves)
+    return {user_id: summary['status'] for user_id, summary in select_today_attendance(entries, leaves, current).items()}
 
 def validate_user(data, actor, existing=None):
     if actor['role']!='admin' and (data.role in ['admin','hr'] or (existing and existing['role'] in ['admin','hr'])):
@@ -31,14 +51,32 @@ def validate_user(data, actor, existing=None):
         values['password_hash'] = password_hash(data.password)
     return values
 
+
+def next_employee_code():
+    codes = store.db.users.find({'code': {'$regex': '^NV[0-9]+$', '$options': 'i'}}, {'code': 1, '_id': 0})
+    highest = max((int(user['code'][2:]) for user in codes), default=0)
+    return f'NV{highest + 1:03d}'
+
+
 @router.post('/users', status_code=201)
 @serialized
-def create_user(data: UserInput, user=Depends(hr)):
+def create_user(data: UserCreateInput, user=Depends(hr)):
     if not data.password:
-        raise HTTPException(422,'Tài khoản mới cần mật khẩu ít nhất 10 ký tự')
+        raise HTTPException(422,f'Tài khoản mới cần mật khẩu ít nhất {MIN_PASSWORD_LENGTH} ký tự')
     values = validate_user(data,user)
     doc = {'_id':store.uid(), **values, 'created_at':store.now()}
-    store.db.users.insert_one(doc)
+    for _ in range(3):
+        doc['code'] = next_employee_code()
+        try:
+            store.db.users.insert_one(doc)
+            break
+        except DuplicateKeyError:
+            if store.db.users.find_one({'username': doc['username']}, {'_id': 1}):
+                raise HTTPException(409, 'Tên đăng nhập này đã được sử dụng.')
+            if not store.db.users.find_one({'code': doc['code']}, {'_id': 1}):
+                raise
+    else:
+        raise HTTPException(409, 'Có thao tác tạo nhân viên đồng thời. Vui lòng lưu lại.')
     audit(user,'user.create',doc['_id'],after=store.public(doc))
     return store.public(doc)
 
@@ -51,12 +89,26 @@ def update_user(id: str, data: UserInput, user=Depends(hr)):
     if data.password or not data.active or old['role']!=data.role:
         store.db.sessions.delete_many({'user_id':id})
     after = store.public(get('users',id))
-    audit(user,'user.update',id,store.public(old),after)
+    audit_after = {**after, 'password_changed':True} if data.password else after
+    audit(user,'user.update',id,store.public(old),audit_after)
     return after
 
 @router.get('/departments')
-def departments(user=Depends(current_user)):
+def departments(user=Depends(hr)):
     return [store.public(x) for x in store.db.departments.find().sort('name',1)]
+
+
+@router.get('/departments/labels')
+def department_labels(user=Depends(current_user)):
+    ids = visible_ids(user)
+    if ids is None:
+        query = {}
+    else:
+        department_ids = store.db.users.distinct('department_id', {'_id': {'$in': ids}})
+        query = {'_id': {'$in': department_ids}}
+    return [store.public(department) for department in
+            store.db.departments.find(query, {'name': 1}).sort('name', 1)]
+
 
 def department_values(data):
     if data.manager_id:
@@ -157,7 +209,9 @@ def assign(data: AssignmentInput,user=Depends(management)):
             planned.append({'_id':store.uid(),'user_id':employee,'date':day.isoformat(),
                 'shift_id':shift['_id'],'shift':store.public(shift),'holiday':(holiday or {}).get('name','')})
     store.db.assignments.insert_many(planned)
-    audit(user,'assignment.create','batch',after={'count':len(planned),'user_ids':data.user_ids,'start':str(data.start_date),'end':str(data.end_date)})
+    audit(user,'assignment.create','batch',after={'count':len(planned),'user_ids':data.user_ids,
+          'start_date':str(data.start_date),'end_date':str(data.end_date),
+          'shift_name':shift['name'],'weekdays':sorted(allowed_days)})
     return {'message':f'Đã phân {len(planned)} ca','count':len(planned)}
 
 @router.delete('/assignments/{id}')
@@ -185,8 +239,9 @@ def set_holiday(data: HolidayInput,user=Depends(hr)):
     check_open(day)
     old=store.db.holidays.find_one({'_id':day})
     store.db.holidays.update_one({'_id':day},{'$set':{'name':data.name}},upsert=True)
-    store.db.assignments.update_many({'date':day},{'$set':{'holiday':data.name}})
-    audit(user,'holiday.set',day,store.public(old),data.model_dump(mode='json'))
+    updated = store.db.assignments.update_many({'date':day},{'$set':{'holiday':data.name}})
+    before = {'date':day,'name':old['name']} if old else None
+    audit(user,'holiday.set',day,before,{**data.model_dump(mode='json'),'assignments_updated':updated.modified_count})
     return {'message':'Đã lưu ngày nghỉ lễ'}
 
 @router.delete('/holidays/{day}')

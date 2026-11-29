@@ -2,6 +2,8 @@
 from datetime import date, datetime, time, timedelta, timezone
 from .config import TZ
 
+CHECKOUT_WINDOW = timedelta(hours=1)
+
 def parse_dt(value):
     if isinstance(value, str):
         value = datetime.fromisoformat(value.replace('Z', '+00:00'))
@@ -45,7 +47,8 @@ def calculate(assignment, attendance, approved, now):
     if kiosk_status == 'outside_shift':
         return {'status': kiosk_status, 'planned_minutes': 0, 'worked_minutes': 0, 'paid_leave_minutes': 0,
                 'leave_minutes': 0, 'credited_minutes': 0, 'late_minutes': 0, 'early_minutes': 0,
-                'overtime_minutes': 0, 'needs_review': True, 'check_in': parse_dt(attendance['check_in']), 'check_out': None}
+                'overtime_minutes': 0, 'needs_review': True, 'check_in': parse_dt(attendance['check_in']),
+                'check_out': parse_dt(attendance.get('check_out'))}
     start, end, breaks = bounds(assignment['date'], assignment['shift'])
     planned = worked_minutes(start, end, start, end, breaks)
     a, b = parse_dt((attendance or {}).get('check_in')), parse_dt((attendance or {}).get('check_out'))
@@ -68,18 +71,23 @@ def calculate(assignment, attendance, approved, now):
                 lo, hi = max(a,rs), min(b,re)
                 if hi > lo:
                     overtime += max(0, (hi-lo).total_seconds()/60-overlap(lo,hi,start,end))
-    if kiosk_status:
+    if a and not b:
+        if now < end:
+            status = 'working'
+        elif now < end + CHECKOUT_WINDOW:
+            status = 'pending_checkout'
+        else:
+            status = 'missing_out'
+    elif kiosk_status:
         status = kiosk_status
-    elif a and not b and (attendance or {}).get('single_scan'):
-        status = 'late' if late else 'present'
-    elif a and not b:
-        status = 'missing_out' if now > end else 'working'
     elif a and b:
         status = 'late' if late else ('early' if early else 'present')
     elif leave >= planned:
         status = 'leave'
     elif now >= end:
         status = 'absent'
+    elif now >= start:
+        status = 'not_checked_in'
     else:
         status = 'scheduled'
     # Partial leave cannot prove at which time the person was excused; flag for HR.

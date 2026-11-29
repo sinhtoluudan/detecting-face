@@ -1,8 +1,12 @@
 from datetime import date, datetime, time
+import re
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 Role = Literal['admin', 'hr', 'manager', 'employee']
+USERNAME_PATTERN = r'^[a-zA-Z0-9_.@-]+$'
+MIN_PASSWORD_LENGTH = 8
 
 class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
@@ -13,19 +17,33 @@ class Login(Input):
 
 class PasswordChange(Input):
     current_password: str = Field(max_length=128)
-    new_password: str = Field(min_length=10, max_length=128)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 class UserInput(Input):
     code: str = Field(min_length=2, max_length=30, pattern=r'^[A-Za-z0-9_-]+$')
     name: str = Field(min_length=2, max_length=100)
-    username: str = Field(min_length=3, max_length=80, pattern=r'^[a-zA-Z0-9_.@-]+$')
-    password: str | None = Field(default=None, min_length=10, max_length=128)
+    username: str = Field(min_length=3, max_length=80, pattern=USERNAME_PATTERN)
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=128)
     role: Role = 'employee'
     department_id: str | None = None
     title: str = Field(default='', max_length=100)
     phone: str = Field(default='', max_length=30)
     joined_date: date
     active: bool = True
+
+    @field_validator('username', mode='before')
+    @classmethod
+    def username_format(cls, value):
+        if isinstance(value, str) and value.strip() and not re.fullmatch(USERNAME_PATTERN, value.strip()):
+            raise PydanticCustomError(
+                'username_format',
+                'Tên đăng nhập chỉ dùng chữ không dấu, số và các ký tự _, ., @, -. Hãy bỏ khoảng trắng.',
+            )
+        return value
+
+
+class UserCreateInput(UserInput):
+    code: str | None = Field(default=None, min_length=2, max_length=30, pattern=r'^[A-Za-z0-9_-]+$')
 
 class DepartmentInput(Input):
     name: str = Field(min_length=2, max_length=100)
@@ -119,6 +137,10 @@ class FaceFrame(Input):
 
 class FaceEnroll(FaceFrame):
     consent: bool
+
+class KioskFaceFrame(FaceFrame):
+    action: Literal['in', 'out'] = 'in'
+    attempt_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
 
 class FacePunch(FaceFrame):
     assignment_id: str

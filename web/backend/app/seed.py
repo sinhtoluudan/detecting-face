@@ -2,13 +2,14 @@ from datetime import date, timedelta, datetime
 from . import database as store, config
 from .security import password_hash
 from .calculations import bounds
+from .schemas import MIN_PASSWORD_LENGTH
 
 
 def seed():
     if not config.SEED_DEMO:
         return
-    if len(config.DEMO_PASSWORD)<10:
-        raise RuntimeError('SEED_DEMO=true cần DEMO_PASSWORD ít nhất 10 ký tự trong .env')
+    if len(config.DEMO_PASSWORD) < MIN_PASSWORD_LENGTH:
+        raise RuntimeError(f'SEED_DEMO=true cần DEMO_PASSWORD ít nhất {MIN_PASSWORD_LENGTH} ký tự trong .env')
     if store.db.users.count_documents({}):
         return
     today=store.now().astimezone(config.TZ).date()

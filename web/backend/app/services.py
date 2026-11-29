@@ -4,7 +4,7 @@ from functools import wraps
 from threading import RLock
 from fastapi import HTTPException
 from . import database as store, config
-from .calculations import bounds, calculate, parse_dt
+from .calculations import CHECKOUT_WINDOW, bounds, calculate, parse_dt
 from .security import visible_ids, require_visible, audit
 
 # Single-process deployment: serializes compound business operations and month closing.
@@ -74,7 +74,37 @@ def kiosk_slot(current):
     status = 'on_time' if current <= start + timedelta(minutes=10) else 'late'
     return day.isoformat(), store.public(shift), status
 
-def attendance_entries(query):
+def shared_leave_entries(entries, approved, date_range):
+    covered = {(assignment['user_id'], assignment['date']) for assignment, _ in entries if assignment['shift_id']}
+    leave_days = set()
+    for request in approved:
+        if request['type'] == 'leave':
+            start = max(request['start_date'], date_range['$gte'])
+            end = min(request['end_date'], date_range['$lte'])
+            leave_days.update((request['user_id'], day.isoformat()) for day in dates(start, end))
+    uncovered = leave_days - covered
+    if not uncovered:
+        return []
+
+    # Without a personal assignment, use the earliest active shared shift for that weekday.
+    shared_shifts = {}
+    for shift in store.db.shifts.find({'active':True}).sort([('start', 1), ('_id', 1)]):
+        for weekday in shift.get('weekdays', range(7)):
+            shared_shifts.setdefault(weekday, shift)
+    uncovered_dates = list({day for _, day in uncovered})
+    holidays = {h['_id']: h['name'] for h in store.db.holidays.find({'_id':{'$in':uncovered_dates}})}
+    leave_entries = []
+    for user_id, day in uncovered:
+        shift = shared_shifts.get(date.fromisoformat(day).weekday())
+        if shift:
+            leave_entries.append(({
+                'id':f'leave:{user_id}:{day}', 'user_id':user_id, 'date':day, 'shift_id':shift['_id'],
+                'shift':store.public(shift), 'holiday':holidays.get(day, ''),
+            }, None))
+    return leave_entries
+
+
+def attendance_entries(query, approved=()):
     # Personal schedules are optional. A shared punch carries its historical shift snapshot.
     schedules = list(store.db.assignments.find(query))
     punches = list(store.db.attendance.find({'$or': [
@@ -101,7 +131,93 @@ def attendance_entries(query):
     for a, p in entries:
         if p and 'kiosk_status' in p:
             a['shift'] = p['shift']
+    if approved:
+        entries.extend(shared_leave_entries(entries, approved, query['date']))
     return sorted(entries, key=lambda entry: (entry[0]['date'], entry[0]['user_id'], entry[0]['shift']['start']))
+
+def select_today_attendance(entries, leaves, current):
+    today = current.astimezone(config.TZ).date()
+    day = today.isoformat()
+    previous_day = (today - timedelta(days=1)).isoformat()
+    approved_leaves = {}
+    for request in leaves:
+        approved_leaves.setdefault(request['user_id'], []).append(request)
+
+    selected = {}
+    for assignment, punch in entries:
+        user_id, shift_day = assignment['user_id'], assignment['date']
+        if shift_day not in (previous_day, day):
+            continue
+        punch = punch or {}
+        check_in = parse_dt(punch.get('check_in'))
+        if check_in and check_in > current:
+            check_in = None
+        check_out = parse_dt(punch.get('check_out')) if check_in else None
+        if check_out and check_out > current:
+            check_out = None
+        event_time = check_in
+        if check_out:
+            if shift_day != day and check_out.astimezone(config.TZ).date() != today:
+                continue
+            status = 'checked_out'
+        elif assignment['shift_id']:
+            start, end, _ = bounds(shift_day, assignment['shift'])
+            relevant_until = end + CHECKOUT_WINDOW if check_in else end
+            if shift_day != day and relevant_until.date() < today:
+                continue
+            shift_leaves = [r for r in approved_leaves.get(user_id, []) if r['start_date'] <= shift_day <= r['end_date']]
+            open_punch = {**punch, 'check_out': None} if check_in else None
+            status = calculate(assignment, open_punch, shift_leaves, current)['status']
+            event_time = check_in or start
+        elif check_in and shift_day == day:
+            status = 'outside_shift'
+        else:
+            continue
+
+        priority = (status in {'working', 'pending_checkout', 'not_checked_in'}, status != 'scheduled', event_time)
+        if user_id not in selected or priority > selected[user_id][0]:
+            selected[user_id] = (priority, {
+                'status': status, 'shift_name': assignment['shift']['name'],
+                'check_in': check_in, 'check_out': check_out,
+            })
+    return {user_id: summary for user_id, (_, summary) in selected.items()}
+
+
+def personal_attendance(user_id, current):
+    today = current.astimezone(config.TZ).date()
+    first_day = today - timedelta(days=6)
+    previous_day = today - timedelta(days=1)
+    scope = {'user_id': user_id}
+    leaves = list(store.db.requests.find({
+        **scope, 'type': 'leave', 'status': 'approved',
+        'start_date': {'$lte': today.isoformat()}, 'end_date': {'$gte': previous_day.isoformat()},
+    }))
+    # A checkout on the first chart date can belong to a shift that started the evening before.
+    entries = attendance_entries({**scope, 'date': {
+        '$gte': (first_day - timedelta(days=1)).isoformat(), '$lte': today.isoformat(),
+    }}, leaves)
+    counts = {day.isoformat(): {'date': day.isoformat(), 'check_ins': 0, 'check_outs': 0}
+              for day in dates(first_day, today)}
+    for _, punch in entries:
+        if not punch:
+            continue
+        for field, counter in (('check_in', 'check_ins'), ('check_out', 'check_outs')):
+            stamp = parse_dt(punch.get(field))
+            if stamp and stamp <= current:
+                day = stamp.astimezone(config.TZ).date().isoformat()
+                if day in counts:
+                    counts[day][counter] += 1
+
+    summary = select_today_attendance(entries, leaves, current).get(user_id)
+    if summary is None:
+        shared = [(dict(scope, date=day.isoformat(), shift_id=shift['_id'], shift=shift), None)
+                  for shift in store.db.shifts.find({'active': True})
+                  for day in (previous_day, today) if day.weekday() in shift.get('weekdays', range(7))]
+        summary = select_today_attendance(shared, leaves, current).get(user_id)
+    return {'date': today.isoformat(), 'days': list(counts.values()), 'today': summary or {
+        'status': 'not_checked_in', 'shift_name': None, 'check_in': None, 'check_out': None,
+    }}
+
 
 def report(user, month, live=False):
     start, end = month_range(month)
@@ -115,7 +231,7 @@ def report(user, month, live=False):
         users = {u['_id']: u for u in store.db.users.find({}, {'name': 1, 'code': 1})}
         approved = list(store.db.requests.find({**scoped_query(user), 'status':'approved',
                           'start_date':{'$lte':end}, 'end_date':{'$gte':start}}))
-        for a, record in attendance_entries(query):
+        for a, record in attendance_entries(query, approved):
             requests = [r for r in approved if r['user_id']==a['user_id'] and r['start_date']<=a['date']<=r['end_date']]
             employee = users.get(a['user_id'], {})
             rows.append({**a, **calculate(a, record, requests, store.now()),

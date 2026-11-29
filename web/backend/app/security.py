@@ -6,6 +6,12 @@ from fastapi import Depends, HTTPException, Request
 from . import database as store, config
 
 COOKIE = 'facecam_session'
+AUDIT_PRIVATE_FIELDS = {
+    'password', 'current_password', 'new_password', 'password_hash',
+    'token', 'token_hash', 'csrf', 'secret', 'kiosk_key',
+    'image', 'image_base64', 'vector', 'vectors', 'regions',
+    'embedding', 'embeddings', 'hashes',
+}
 
 def password_hash(value):
     salt = secrets.token_hex(16)
@@ -57,9 +63,19 @@ def require_visible(user, target):
     if ids is not None and target not in ids:
         raise HTTPException(403, 'Nhân viên không thuộc phạm vi quản lý của bạn')
 
+def audit_snapshot(value):
+    if isinstance(value, dict):
+        return {key: audit_snapshot(item) for key, item in value.items()
+                if key.lower() not in AUDIT_PRIVATE_FIELDS}
+    if isinstance(value, list):
+        return [audit_snapshot(item) for item in value]
+    return value
+
+
 def audit(actor, action, target, before=None, after=None, reason=''):
     store.db.audit.insert_one({'_id': store.uid(), 'actor_id': actor['_id'], 'actor_name': actor['name'],
-        'action': action, 'target': target, 'before': before, 'after': after, 'reason': reason,
+        'action': action, 'target': target, 'before': audit_snapshot(before),
+        'after': audit_snapshot(after), 'reason': reason,
         'created_at': store.now()})
 
 def throttle(key, limit=10, seconds=60):

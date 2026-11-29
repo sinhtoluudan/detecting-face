@@ -18,7 +18,7 @@ export function Modal({title,children,onClose}:{title:string,children:React.Reac
   },[onClose]);
   return <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}><div className="modal-head"><h2>{title}</h2><button className="icon-btn" aria-label="Đóng" onClick={onClose}><X size={20}/></button></div>{children}</div></div>;
 }
-export type Field={name:string,label:string,type?:string,required?:boolean,options?:{value:string,label:string}[],hint?:string,min?:number,max?:number,step?:string};
+export type Field={name:string,label:string,type?:string,required?:boolean,readOnly?:boolean,options?:{value:string,label:string}[],hint?:string,min?:number,max?:number,step?:string,minLength?:number};
 function WeekdayPicker({name, initial}: {name: string, initial: number[]}) {
   const labels = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật'];
   const [days, setDays] = useState(initial);
@@ -44,7 +44,7 @@ export function Editor({fields,values={},busy,onSubmit,onClose,submit='Lưu thay
       {f.options?<select name={f.name} defaultValue={values[f.name]??''} required={f.required}>{f.options.map(o=><option value={o.value} key={o.value}>{o.label}</option>)}</select>:
        f.type==='textarea'?<textarea name={f.name} defaultValue={values[f.name]||''} rows={3} required={f.required} maxLength={1000}/>:
        f.type==='checkbox'?<input className="checkbox" type="checkbox" name={f.name} defaultChecked={values[f.name]??true}/>:
-       <input name={f.name} type={f.type||'text'} defaultValue={values[f.name]??''} required={f.required} min={f.min} max={f.max} step={f.step} maxLength={f.type==='password'?128:200} autoComplete={f.type==='password'?'new-password':undefined}/>}
+       <input name={f.name} type={f.type||'text'} defaultValue={values[f.name]??''} required={f.required} readOnly={f.readOnly} min={f.min} max={f.max} step={f.step} minLength={f.minLength} maxLength={f.type==='password'?128:200} autoComplete={f.type==='password'?'new-password':undefined}/>}
        {f.hint&&<small>{f.hint}</small>}
     </label>)}</div><div className="modal-actions"><button type="button" className="btn secondary" onClick={onClose} disabled={busy}>Hủy</button><button className="btn primary" disabled={busy}>{busy?'Đang lưu…':submit}</button></div>
   </form>;

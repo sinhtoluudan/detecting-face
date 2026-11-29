@@ -6,13 +6,13 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from . import database as store, config
 from .schemas import PunchInput, RequestInput, DecisionInput, ReasonInput
-from .security import current_user, roles, require_visible, audit, visible_ids
-from .services import get, check_open, serialized, scoped_query, report, dates, month_range, attendance_entries, kiosk_slot
+from .security import current_user, roles, audit, audit_snapshot, visible_ids
+from .services import get, check_open, serialized, report, dates, month_range, attendance_entries, kiosk_slot, personal_attendance
 from .calculations import bounds, parse_dt
 
 router=APIRouter(tags=['Chấm công và đơn từ'])
-management=roles('admin','hr','manager')
 hr=roles('admin','hr')
+manager=roles('manager')
 
 @router.get('/attendance/today')
 def today(user=Depends(current_user)):
@@ -41,32 +41,50 @@ def today(user=Depends(current_user)):
     return {'date':local.isoformat(),'server_time':store.now(),'assignments':result,'active_assignment':active_assignment,
             'face_enabled':config.FACE_ENABLED,'face_samples':len((profile or {}).get('vectors',[]))}
 
+@router.get('/attendance/personal')
+def own_attendance(user=Depends(manager)):
+    summary = personal_attendance(user['_id'], store.now())
+    summary['pending_requests'] = store.db.requests.count_documents({'user_id': user['_id'], 'status': 'pending'})
+    return summary
+
+
 @router.post('/attendance/punch')
 def manual_punch(data: PunchInput,user=Depends(current_user)):
     raise HTTPException(403, 'Vui lòng chấm công tại máy FaceCam chung')
 
+def request_rows(month, owner_filter):
+    start, end = month_range(month)
+    query = {'user_id': owner_filter, 'start_date': {'$lte': end}, 'end_date': {'$gte': start}}
+    rows = list(store.db.requests.find(query).sort('created_at', -1))
+    owner_ids = list({row['user_id'] for row in rows})
+    names = {person['_id']: person['name'] for person in
+             store.db.users.find({'_id': {'$in': owner_ids}}, {'name': 1})}
+    return [{**store.public(row), 'employee_name': names.get(row['user_id'], '')} for row in rows]
+
+
 @router.get('/requests')
-def requests(month: str,user=Depends(current_user)):
-    start,end=month_range(month)
-    names={x['_id']:x['name'] for x in store.db.users.find({}, {'name':1})}
-    query={**scoped_query(user),'start_date':{'$lte':end},'end_date':{'$gte':start}}
-    return [{**store.public(r),'employee_name':names.get(r['user_id'],'')} for r in
-            store.db.requests.find(query).sort('created_at',-1)]
+def requests(month: str, user=Depends(current_user)):
+    return request_rows(month, user['_id'])
+
+
+@router.get('/requests/review')
+def requests_to_review(month: str, user=Depends(hr)):
+    return request_rows(month, {'$ne': user['_id']})
 
 @router.post('/requests',status_code=201)
 @serialized
 def create_request(data: RequestInput,user=Depends(current_user)):
     values=data.model_dump(mode='json')
-    assignments=[]
     for day in dates(data.start_date,data.end_date):
         check_open(day)
-        assignment=store.db.assignments.find_one({'user_id':user['_id'],'date':day.isoformat()})
-        if assignment:
-            assignments.append(assignment)
-    if not assignments:
-        raise HTTPException(409,'Chưa được phân ca trong khoảng ngày này')
+    if data.type != 'leave':
+        assignment = store.db.assignments.find_one({
+            'user_id':user['_id'],
+            'date':{'$gte':str(data.start_date), '$lte':str(data.end_date)},
+        }, sort=[('date', 1)])
+        if not assignment:
+            raise HTTPException(409,'Chưa được phân ca trong khoảng ngày này')
     if data.type in ['correction','overtime']:
-        assignment=assignments[0]
         start,end,_=bounds(assignment['date'],assignment['shift'])
         if not start-timedelta(hours=2)<=data.check_in<data.check_out<=end+timedelta(hours=8):
             raise HTTPException(422,'Khoảng giờ phải nằm trong cửa sổ ca: trước ca 2 giờ, sau ca 8 giờ')
@@ -94,19 +112,15 @@ def cancel_request(id: str,user=Depends(current_user)):
     for day in dates(doc['start_date'],doc['end_date']):
         check_open(day)
     store.db.requests.update_one({'_id':id},{'$set':{'status':'cancelled'}})
-    audit(user,'request.cancel',id,before=store.public(doc))
+    audit(user,'request.cancel',id,before=store.public(doc),after={'status':'cancelled'})
     return {'message':'Đã hủy đơn'}
 
 @router.post('/requests/{id}/decision')
 @serialized
-def decide(id: str,data: DecisionInput,user=Depends(management)):
+def decide(id: str,data: DecisionInput,user=Depends(hr)):
     doc=get('requests',id)
-    require_visible(user,doc['user_id'])
     if doc['user_id']==user['_id']:
         raise HTTPException(403,'Không được tự duyệt đơn của chính mình')
-    target=get('users',doc['user_id'])
-    if user['role']=='manager' and target['role'] in ['admin','hr','manager']:
-        raise HTTPException(403,'Đơn của quản lý cần HR hoặc Admin duyệt')
     if doc['status']!='pending':
         raise HTTPException(409,'Đơn này đã được xử lý')
     for day in dates(doc['start_date'],doc['end_date']):
@@ -144,11 +158,12 @@ def close_month(month: str,data: ReasonInput,user=Depends(hr)):
     current=report(user,month,live=True)
     if not current['rows']:
         raise HTTPException(409,'Tháng này chưa có bảng công')
-    if any(r['status']=='missing_out' for r in current['rows']):
-        raise HTTPException(409,'Còn ca thiếu lượt ra, hãy xử lý đơn bổ sung trước')
+    if any(r['status'] in {'working', 'pending_checkout', 'missing_out'} for r in current['rows']):
+        raise HTTPException(409,'Còn ca chưa chấm tan ca. Hãy kiểm tra trước khi chốt công')
     store.db.months.update_one({'_id':month},{'$set':{'locked':True,'rows':current['rows'],
         'locked_at':store.now(),'locked_by':user['_id'],'reason':data.reason}},upsert=True)
-    audit(user,'month.close',month,after={'rows':len(current['rows'])},reason=data.reason)
+    audit(user,'month.close',month,before={'locked':False},
+          after={'locked':True,'rows':len(current['rows'])},reason=data.reason)
     return {'message':'Đã chốt bảng công và lưu bản tổng hợp cố định'}
 
 @router.post('/reports/{month}/reopen')
@@ -159,7 +174,7 @@ def reopen_month(month: str,data: ReasonInput,user=Depends(hr)):
     if not old.get('locked'):
         raise HTTPException(409,'Tháng này đang mở')
     store.db.months.update_one({'_id':month},{'$set':{'locked':False,'reopened_at':store.now(),'reopen_reason':data.reason}})
-    audit(user,'month.reopen',month,reason=data.reason)
+    audit(user,'month.reopen',month,before={'locked':True},after={'locked':False},reason=data.reason)
     return {'message':'Đã mở lại bảng công'}
 
 @router.get('/reports/export')
@@ -168,7 +183,8 @@ def export(month: str,user=Depends(current_user)):
     wb=Workbook(); ws=wb.active; ws.title='Bang cong'
     ws.append(['Mã NV','Họ tên','Ngày','Ca','Vào','Ra','Trạng thái','Giờ làm','Công quy đổi','Nghỉ hưởng lương (giờ)','Trễ (phút)','Sớm (phút)','Tăng ca (giờ)','Cần rà soát','Ngày lễ'])
     labels={'present':'Đủ công','on_time':'Đúng giờ','outside_shift':'Ngoài ca','late':'Đi trễ','early':'Về sớm','absent':'Vắng','leave':'Nghỉ phép',
-            'scheduled':'Chưa đến ca','working':'Đang làm','missing_out':'Thiếu lượt ra'}
+            'scheduled':'Chưa đến ca','not_checked_in':'Chưa chấm công','working':'Đang làm việc',
+            'pending_checkout':'Chờ chấm tan ca','missing_out':'Chưa chấm tan ca'}
     def clock(v):
         return parse_dt(v).astimezone(config.TZ).strftime('%d/%m %H:%M') if v else ''
     for r in data['rows']:
@@ -198,7 +214,7 @@ def dashboard(month: str,user=Depends(current_user)):
     today_rows=[r for r in data['rows'] if r['date']==today]
     ids=visible_ids(user)
     users=store.db.users.count_documents({'active':True,**({} if ids is None else {'_id':{'$in':ids}})})
-    pending=store.db.requests.count_documents({**scoped_query(user),'status':'pending'})
+    pending=store.db.requests.count_documents({'user_id':user['_id'],'status':'pending'})
     return {'active_employees':users,'pending_requests':pending,'scheduled_today':len(today_rows),
         'working_today':sum(r['status']=='working' for r in today_rows),
         'checked_today':sum(bool(r['check_in']) for r in today_rows),
@@ -207,4 +223,16 @@ def dashboard(month: str,user=Depends(current_user)):
 
 @router.get('/audit')
 def audit_log(limit: int=Query(default=100,ge=1,le=500),user=Depends(hr)):
-    return [store.public(x) for x in store.db.audit.find().sort('created_at',-1).limit(limit)]
+    logs = list(store.db.audit.find().sort('created_at',-1).limit(limit))
+    demo_ids = [log['target'] for log in logs if log['action'] == 'demo.attendance']
+    subjects = {}
+    if demo_ids:
+        subjects = {record['_id']: {'user_id':record.get('user_id'), 'date':record.get('date')}
+                    for record in store.db.attendance.find({'_id':{'$in':demo_ids}}, {'user_id':1, 'date':1})}
+    result = []
+    for log in logs:
+        entry = audit_snapshot(store.public(log))
+        if log['action'] == 'demo.attendance' and log['target'] in subjects:
+            entry['subject'] = subjects[log['target']]
+        result.append(entry)
+    return result
