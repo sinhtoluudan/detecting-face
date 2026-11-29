@@ -230,6 +230,12 @@ export default function AttendanceApp(){
    let title='',fields:Field[]=[],values:Row={},submit=(d:Row)=>{};
    if(modal.type==='employee'){
     title=row.id?'Cập nhật nhân viên':'Thêm nhân viên';
+    const activeShifts=shifts.filter(shift=>shift.active);
+    const defaultShift=activeShifts.find(shift=>shift.id===row.default_shift_id)||activeShifts.find(shift=>shift.is_default);
+    const shiftOptions=activeShifts.map(shift=>({
+     value:shift.id,label:`${shift.name} · ${shift.start.slice(0,5)}–${shift.end.slice(0,5)}`,
+    }));
+    if(!defaultShift)shiftOptions.unshift({value:'',label:activeShifts.length?'Chọn ca làm':'Chưa có ca làm'});
     fields=[
      {name:'code',label:'Mã nhân viên',required:!!row.id,readOnly:!row.id},
      {name:'name',label:'Họ tên',required:true},
@@ -240,14 +246,16 @@ export default function AttendanceApp(){
      {name:'department_id',label:'Phòng ban',options:[blankOption,...depts.map(d=>({value:d.id,label:d.name}))]},
      {name:'title',label:'Chức danh'},
      {name:'phone',label:'Số điện thoại'},
+     {name:'default_shift_id',label:'Ca làm mặc định',options:shiftOptions,required:activeShifts.length>0},
      {name:'joined_date',label:'Ngày vào làm',type:'date',required:true},
      {name:'active',label:'Tài khoản hoạt động',type:'checkbox'},
     ];
-    values={code:'Tự cấp khi lưu',role:'employee',joined_date:todayVN(),active:true,...row};
+    values={code:'Tự cấp khi lưu',role:'employee',joined_date:todayVN(),active:true,...row,default_shift_id:defaultShift?.id};
     submit=d=>{
      if(!row.id)delete d.code;
      if(!d.password)delete d.password;
      d.department_id=d.department_id||null;
+     d.default_shift_id=d.default_shift_id||null;
      action('/users'+(row.id?'/'+row.id:''),d,row.id?'PUT':'POST');
     };
    }
@@ -295,7 +303,7 @@ export default function AttendanceApp(){
  const newTypes:Record<string,string>={employees:'employee',departments:'department',shifts:'shift',requests:'newRequest'};
  const newLabels:Record<string,string>={employees:'Thêm nhân viên',departments:'Thêm phòng ban',shifts:'Thêm ca làm',requests:'Tạo đơn'};
  return <div className="workspace"><aside className={'sidebar '+(mobile?'open':'')}><div className="brand"><span className="brand-mark"><ScanFace size={25}/></span><span>FaceCam<small>WORKSPACE</small></span></div><div className="workspace-switch"><span className="workspace-avatar">F</span><div><strong>Không gian công ty</strong><small>Quản lý chấm công</small></div><ChevronRight size={15}/></div><div className="sidebar-navigation"><span className="nav-caption">KHÔNG GIAN LÀM VIỆC</span><nav>{availablePages.map(n=><Link key={n.path} href={'/'+n.path} className={page===n.path?'nav-link active':'nav-link'} onClick={()=>setMobile(false)}><n.icon size={19}/><span>{n.label}</span>{page===n.path&&<span className="nav-active-dot"/>}</Link>)}</nav></div><div className="sidebar-bottom"><div className="sidebar-note"><ShieldCheck size={20}/><p>Dữ liệu rõ ràng.<br/><strong>Đội ngũ an tâm.</strong></p></div><div className="user-info"><span className="avatar">{initials(user.name)}</span><div><strong>{user.username}</strong><small>{roles[user.role]}</small></div><button className="icon-btn" onClick={logout} aria-label="Đăng xuất"><LogOut size={18}/></button></div></div></aside>{mobile&&<button className="sidebar-backdrop" aria-label="Đóng menu" onClick={()=>setMobile(false)}/>}
- <main className="main"><header className="topbar"><div className="breadcrumb"><button className="icon-btn mobile-menu" aria-label="Mở menu" onClick={()=>setMobile(true)}><Menu size={21}/></button><span>Không gian làm việc</span><ChevronRight size={14}/><strong>{activeTitle}</strong></div><div className="topbar-right"><span className="today-label"><CalendarDays size={15}/>{vnDate(todayVN())}</span><button className="icon-btn" aria-label="Đổi mật khẩu" title="Đổi mật khẩu" onClick={()=>setModal({type:'password'})}><KeyRound size={18}/></button><span className="avatar small-avatar">{initials(user.name)}</span></div></header><div className="page-content"><div className="page-heading"><div><span className="page-kicker">FACECAM / {String(navigation.findIndex(n=>n.path===page)+1).padStart(2,'0')}</span><h1>{activeTitle}</h1><p>{descriptions[page]}</p></div>{canOpen&&<div className="heading-actions">{((page==='dashboard'&&user.role!=='manager')||['requests','request-review'].includes(page))&&<label className="month-picker"><CalendarDays size={16}/><input aria-label="Chọn tháng" type="month" value={month} onChange={e=>e.target.value&&setMonth(e.target.value)}/></label>}<button className="icon-btn refresh" title="Tải lại dữ liệu" aria-label="Tải lại dữ liệu" disabled={loading} onClick={load}><RefreshCw size={17} className={loading?'spin':''}/></button>{newTypes[page]&&(page==='requests'||hr)&&<button className="btn primary" onClick={()=>setModal({type:newTypes[page]})}><Plus size={17}/>{newLabels[page]}</button>}</div>}</div>{canOpen&&loadError?<div className="card error-state"><AlertCircle/><h3>Chưa tải được dữ liệu</h3><p>{loadError}</p><button className="btn primary" onClick={load}>Thử lại</button></div>:content()}<footer className="page-footer"><span>FaceCam Attendance</span><span>Múi giờ Việt Nam · UTC+7</span></footer></div></main>{renderModal()}{toast&&<div className={'toast '+(toast.error?'error':'')} role="alert">{toast.error?<AlertCircle size={19}/>:<CheckCircle2 size={19}/>}<span>{toast.text}</span><button aria-label="Đóng thông báo" onClick={()=>setToast(null)}><X size={16}/></button></div>}</div>;
+ <main className="main"><header className="topbar"><div className="breadcrumb"><button className="icon-btn mobile-menu" aria-label="Mở menu" onClick={()=>setMobile(true)}><Menu size={21}/></button><span>Không gian làm việc</span><ChevronRight size={14}/><strong>{activeTitle}</strong></div><div className="topbar-right"><span className="today-label"><CalendarDays size={15}/>{vnDate(todayVN())}</span><button className="icon-btn" aria-label="Đổi mật khẩu" title="Đổi mật khẩu" onClick={()=>setModal({type:'password'})}><KeyRound size={18}/></button><span className="avatar small-avatar">{initials(user.name)}</span></div></header><div className="page-content"><div className="page-heading"><div><span className="page-kicker">FACECAM / {String(navigation.findIndex(n=>n.path===page)+1).padStart(2,'0')}</span><h1>{activeTitle}</h1><p>{descriptions[page]}</p></div>{canOpen&&<div className="heading-actions">{((page==='dashboard'&&user.role!=='manager')||['requests','request-review'].includes(page))&&<label className="month-picker"><CalendarDays size={16}/><input aria-label="Chọn tháng" type="month" value={month} onChange={e=>e.target.value&&setMonth(e.target.value)}/></label>}<button className="icon-btn refresh" title="Tải lại dữ liệu" aria-label="Tải lại dữ liệu" disabled={loading} onClick={load}><RefreshCw size={17} className={loading?'spin':''}/></button>{newTypes[page]&&(page==='requests'||hr)&&<button className="btn primary" disabled={page==='employees'&&(loading||!data)} onClick={()=>setModal({type:newTypes[page]})}><Plus size={17}/>{newLabels[page]}</button>}</div>}</div>{canOpen&&loadError?<div className="card error-state"><AlertCircle/><h3>Chưa tải được dữ liệu</h3><p>{loadError}</p><button className="btn primary" onClick={load}>Thử lại</button></div>:content()}<footer className="page-footer"><span>FaceCam Attendance</span><span>Múi giờ Việt Nam · UTC+7</span></footer></div></main>{renderModal()}{toast&&<div className={'toast '+(toast.error?'error':'')} role="alert">{toast.error?<AlertCircle size={19}/>:<CheckCircle2 size={19}/>}<span>{toast.text}</span><button aria-label="Đóng thông báo" onClick={()=>setToast(null)}><X size={16}/></button></div>}</div>;
 }
 
 function RequestForm({busy,onClose,onSubmit}:{busy:boolean,onClose:()=>void,onSubmit:(data:Row)=>void}){

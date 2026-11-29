@@ -4,7 +4,7 @@ from pymongo.errors import DuplicateKeyError
 from . import config, database as store
 from .schemas import MIN_PASSWORD_LENGTH, UserCreateInput, UserInput, DepartmentInput, ShiftInput, AssignmentInput, HolidayInput
 from .security import current_user, roles, visible_ids, require_visible, password_hash, audit
-from .services import get, check_open, dates, bounds, serialized, enriched_assignments, attendance_entries, select_today_attendance
+from .services import get, check_open, dates, bounds, serialized, enriched_assignments, attendance_entries, select_today_attendance, default_shift_profiles, morning_shift
 
 router = APIRouter(tags=['Nhân sự và lịch làm'])
 hr = roles('admin','hr')
@@ -18,7 +18,7 @@ def users(include_attendance: bool = False, user=Depends(current_user)):
     if include_attendance and people:
         statuses = employee_attendance_today([person['id'] for person in people])
         for person in people:
-            person['attendance_today'] = statuses.get(person['id'], 'not_checked_in')
+            person['attendance_today'] = statuses.get(person['id'], 'not_scheduled')
     return people
 
 
@@ -32,8 +32,13 @@ def employee_attendance_today(user_ids):
         **scope, 'type': 'leave', 'status': 'approved',
         'start_date': {'$lte': day}, 'end_date': {'$gte': previous_day},
     }))
-    entries = attendance_entries({**scope, 'date': {'$gte': previous_day, '$lte': day}}, leaves)
-    return {user_id: summary['status'] for user_id, summary in select_today_attendance(entries, leaves, current).items()}
+    profiles = default_shift_profiles(store.db.users.find({'_id': {'$in': user_ids}}, {
+        'active': 1, 'default_shift_id': 1, 'default_shift_from': 1, 'joined_date': 1,
+    }))
+    entries = attendance_entries({**scope, 'date': {'$gte': previous_day, '$lte': day}}, leaves, profiles)
+    summaries = select_today_attendance(entries, leaves, current)
+    return {**dict.fromkeys(profiles, 'not_scheduled'),
+            **{user_id: summary['status'] for user_id, summary in summaries.items()}}
 
 def validate_user(data, actor, existing=None):
     if actor['role']!='admin' and (data.role in ['admin','hr'] or (existing and existing['role'] in ['admin','hr'])):
@@ -46,6 +51,20 @@ def validate_user(data, actor, existing=None):
     if data.department_id:
         get('departments',data.department_id)
     values = data.model_dump(mode='json', exclude={'password'})
+    if existing is None or 'default_shift_id' in data.model_fields_set:
+        selected = data.default_shift_id
+        if not selected:
+            morning = morning_shift(store.db.shifts.find({'active': True}))
+            selected = morning['_id'] if morning else None
+        values['default_shift_id'] = selected
+        if selected != (existing or {}).get('default_shift_id'):
+            if selected and not store.db.shifts.find_one({'_id': selected, 'active': True}, {'_id': 1}):
+                raise HTTPException(422, 'Vui lòng chọn ca làm đang sử dụng')
+            values['default_shift_from'] = (
+                store.now().astimezone(config.TZ).date().isoformat() if selected else None
+            )
+    else:
+        values.pop('default_shift_id', None)
     values['username'] = data.username.lower()
     if data.password:
         values['password_hash'] = password_hash(data.password)
@@ -145,7 +164,9 @@ def delete_department(id: str,user=Depends(hr)):
 
 @router.get('/shifts')
 def shifts(user=Depends(current_user)):
-    return [store.public(x) for x in store.db.shifts.find().sort('name',1)]
+    rows = list(store.db.shifts.find().sort('name', 1))
+    morning = morning_shift(rows)
+    return [{**store.public(shift), 'is_default': bool(morning and shift['_id'] == morning['_id'])} for shift in rows]
 
 @router.post('/shifts',status_code=201)
 @serialized

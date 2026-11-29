@@ -35,6 +35,7 @@ const actionLabels: Record<string, string> = {
 const fieldLabels: Record<string, string> = {
   code: 'Mã nhân viên', name: 'Tên', username: 'Tên đăng nhập', role: 'Vai trò',
   department_id: 'Phòng ban', title: 'Chức danh', phone: 'Số điện thoại',
+  default_shift_id: 'Ca làm mặc định', default_shift_from: 'Ngày áp dụng ca mặc định',
   joined_date: 'Ngày vào làm', active: 'Trạng thái', password_changed: 'Mật khẩu đăng nhập',
   description: 'Mô tả', manager_id: 'Quản lý phòng ban', start: 'Bắt đầu', end: 'Kết thúc',
   break_start: 'Bắt đầu nghỉ giữa ca', break_end: 'Kết thúc nghỉ giữa ca',
@@ -118,7 +119,7 @@ function formatValue(value: unknown, field: string, action: string, context: Aud
   if (key === 'status' || key === 'kiosk_status') return statusLabels[value] ?? value;
   if (key === 'source' || key === 'out_source') return sources[value] ?? value;
   if (key === 'department_id') return context.departments.find(row => row.id === value)?.name ?? value;
-  if (key === 'shift_id') return context.shifts.find(row => row.id === value)?.name ?? value;
+  if (key === 'shift_id' || key === 'default_shift_id') return context.shifts.find(row => row.id === value)?.name ?? value;
   if (key === 'user_id' || key === 'manager_id') return employeeName(value, context);
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
     const stamp = new Date(value);

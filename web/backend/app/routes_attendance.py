@@ -21,7 +21,7 @@ def today(user=Depends(current_user)):
     candidates=attendance_entries({'user_id':user['_id'],'date':{
         '$gte':(local-timedelta(days=1)).isoformat(),'$lte':(local+timedelta(days=1)).isoformat()}})
     result=[]
-    day,shift,_=kiosk_slot(current)
+    day,shift,_=kiosk_slot(current,user)
     active_assignment=({'id': f"kiosk:{user['_id']}:{day}:{shift['id']}", 'user_id': user['_id'],
                         'date': day, 'shift_id': shift['id'], 'shift': shift, 'attendance': None} if shift else None)
     for assignment,attendance in candidates:
@@ -43,7 +43,7 @@ def today(user=Depends(current_user)):
 
 @router.get('/attendance/personal')
 def own_attendance(user=Depends(manager)):
-    summary = personal_attendance(user['_id'], store.now())
+    summary = personal_attendance(user, store.now())
     summary['pending_requests'] = store.db.requests.count_documents({'user_id': user['_id'], 'status': 'pending'})
     return summary
 

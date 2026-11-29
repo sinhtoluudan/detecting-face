@@ -18,14 +18,17 @@ def test_original_match_threshold_and_ambiguity():
 
 
 def test_kiosk_without_personal_assignment(client,login,monkeypatch):
-    login('admin')
     day=store.now().astimezone(routes_face.config.TZ).date()
     shift=store.db.shifts.find_one({'_id':'shift-office'})
     start,_,_=bounds(day,shift)
     clock=[start+timedelta(minutes=10)]
     monkeypatch.setattr(store,'now',lambda:clock[0])
+    login('admin')
     monkeypatch.setattr(routes_face.config,'FACECAM_KIOSK_KEY','test-device')
     assert not store.db.assignments.find_one({'user_id':'user-admin'})
+    legacy_profile = store.db.users.find_one({'_id': 'user-admin'})
+    assert 'default_shift_id' not in legacy_profile
+    assert routes_face.kiosk_slot(start + timedelta(hours=14), legacy_profile)[1:] == (None, 'outside_shift')
     vector=np.zeros(512,dtype=np.float32);vector[0]=1
     store.db.face_profiles.insert_one({'_id':'user-admin','vectors':[vector.tolist()]*5,'regions':[],'model':'buffalo_l'})
     monkeypatch.setattr(routes_face,'extract',lambda image:(vector,{},image))
@@ -94,8 +97,40 @@ def test_kiosk_without_personal_assignment(client,login,monkeypatch):
     assert client.get('/api/faces/profiles').status_code == 403
 
 
+def test_kiosk_uses_the_profile_shift_on_its_scheduled_days(client, monkeypatch):
+    day = datetime(2026, 11, 30, 9, 0, tzinfo=routes_face.config.TZ)
+    clock = day
+    monkeypatch.setattr(store, 'now', lambda: clock)
+    monkeypatch.setattr(routes_face.config, 'FACECAM_KIOSK_KEY', 'test-device')
+    store.db.users.update_one({'_id': 'user-admin'}, {'$set': {
+        'default_shift_id': 'shift-night', 'default_shift_from': day.date().isoformat(),
+    }})
+    vector = np.zeros(512, dtype=np.float32)
+    vector[0] = 1
+    store.db.face_profiles.insert_one({'_id': 'user-admin', 'vectors': [vector.tolist()]*5,
+                                      'regions': [], 'model': 'buffalo_l'})
+    monkeypatch.setattr(routes_face, 'extract', lambda image: (vector, {}, image))
+
+    def scan(action='in'):
+        for index in range(1, 4):
+            response = client.post('/api/faces/kiosk/punch', json={'image': str(index)*40, 'action': action},
+                                   headers={'X-FaceCam-Kiosk': 'test-device'})
+            assert response.status_code == 200, response.text
+        assert response.json()['confirmed']
+        return response.json()
+
+    assert scan()['status'] == 'outside_shift'
+    clock = day.replace(hour=22, minute=5)
+    receipt = scan()
+    assert receipt['shift_name'] == 'Ca đêm' and receipt['status'] == 'on_time'
+    punch = store.db.attendance.find_one({'user_id': 'user-admin', 'shift_id': 'shift-night'})
+    assert punch['date'] == day.date().isoformat()
+    assert not store.db.assignments.find_one({'user_id': 'user-admin'})
+    clock = (day + timedelta(days=1)).replace(hour=6)
+    assert scan('out')['shift_name'] == 'Ca đêm'
+
+
 def test_kiosk_cannot_finish_checkout_after_deadline(client, login, monkeypatch):
-    login('admin')
     day = store.now().astimezone(routes_face.config.TZ).date().isoformat()
     shift = store.db.shifts.find_one({'_id': 'shift-office'})
     start, end, _ = bounds(day, shift)
@@ -107,6 +142,7 @@ def test_kiosk_cannot_finish_checkout_after_deadline(client, login, monkeypatch)
     })
     clock = [deadline - timedelta(seconds=5)]
     monkeypatch.setattr(store, 'now', lambda: clock[0])
+    login('admin')
     monkeypatch.setattr(routes_face.config, 'FACECAM_KIOSK_KEY', 'test-device')
     monkeypatch.setattr(routes_face, 'extract', lambda image: (None, {}, image))
     monkeypatch.setattr(routes_face, 'match', lambda *_args, **_kwargs: ('user-admin', None, None))

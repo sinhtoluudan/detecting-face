@@ -57,22 +57,75 @@ def enriched_assignments(user, month):
              'employee_code': users.get(a['user_id'],{}).get('code','')}
             for a in store.db.assignments.find(query).sort([('date',1),('user_id',1)])]
 
-def kiosk_slot(current):
+def morning_shift(shifts):
+    candidates = (shift for shift in shifts if shift['active'] and shift['start'] < '12:00'
+                  and shift['start'] < shift['end'])
+    return min(candidates, key=lambda shift: (shift['_id'] != 'shift-office', shift['start'], shift['_id']), default=None)
+
+
+def default_shift_profiles(people):
+    active_people = [person for person in people if person.get('active', True)]
+    if not active_people:
+        return {}
+    active_shifts = list(store.db.shifts.find({'active': True}))
+    morning = morning_shift(active_shifts)
+    fallback = store.public(morning) if morning else None
+    shifts = {shift['_id']: store.public(shift) for shift in active_shifts}
+    profiles = {}
+    for person in active_people:
+        shift = shifts.get(person.get('default_shift_id'), fallback)
+        if shift:
+            profiles[person['_id']] = (person, shift)
+    return profiles
+
+
+def default_shift_start(person):
+    return max(person.get('joined_date') or '', person.get('default_shift_from') or '')
+
+
+def kiosk_slot(current, person=None):
     local_day = current.astimezone(config.TZ).date()
+    days = [local_day + timedelta(days=offset) for offset in (-1, 0, 1)]
+    profile = default_shift_profiles([person]).get(person['_id']) if person else None
+    shared = []
+    scheduled = {}
+    if person:
+        scheduled = {row['date']: row for row in store.db.assignments.find({
+            'user_id': person['_id'], 'date': {'$in': [day.isoformat() for day in days]},
+        })}
+    else:
+        shared = [store.public(shift) for shift in store.db.shifts.find({'active': True})]
+
     choices = []
-    for shift in store.db.shifts.find({'active': True}):
-        for offset in (-1, 0, 1):
-            day = local_day + timedelta(days=offset)
-            if day.weekday() not in shift.get('weekdays', range(7)):
+    for day in days:
+        eligible = profile and day.isoformat() >= default_shift_start(person)
+        assignment = scheduled.get(day.isoformat())
+        if assignment:
+            shifts = [{**assignment['shift'], 'id': assignment['shift_id']}]
+        else:
+            shifts = [profile[1]] if eligible else shared
+        for shift in shifts:
+            if not assignment and day.weekday() not in shift.get('weekdays', range(7)):
                 continue
             start, end, _ = bounds(day, shift)
             if start - timedelta(minutes=30) <= current <= end:
-                choices.append((abs(current - start), start, shift['_id'], day, shift))
+                choices.append((assignment is None, abs(current - start), start, shift['id'], day, shift))
     if not choices:
         return local_day.isoformat(), None, 'outside_shift'
-    _, start, _, day, shift = min(choices)
+    _, _, start, _, day, shift = min(choices)
     status = 'on_time' if current <= start + timedelta(minutes=10) else 'late'
-    return day.isoformat(), store.public(shift), status
+    return day.isoformat(), shift, status
+
+
+def default_shift_entries(entries, profiles, date_range):
+    covered = {(row['user_id'], row['date']) for row, _ in entries if row['shift_id']}
+    for user_id, (person, shift) in profiles.items():
+        for day in dates(max(date_range['$gte'], default_shift_start(person)), date_range['$lte']):
+            day_string = day.isoformat()
+            if (user_id, day_string) in covered or day.weekday() not in shift.get('weekdays', range(7)):
+                continue
+            yield ({'id': f"kiosk:{user_id}:{day_string}:{shift['id']}", 'user_id': user_id, 'date': day_string,
+                    'shift_id': shift['id'], 'shift': shift}, None)
 
 def shared_leave_entries(entries, approved, date_range):
     covered = {(assignment['user_id'], assignment['date']) for assignment, _ in entries if assignment['shift_id']}
@@ -104,7 +157,7 @@ def shared_leave_entries(entries, approved, date_range):
     return leave_entries
 
 
-def attendance_entries(query, approved=()):
+def attendance_entries(query, approved=(), defaults=None, default_dates=None):
     # Personal schedules are optional. A shared punch carries its historical shift snapshot.
     schedules = list(store.db.assignments.find(query))
     punches = list(store.db.attendance.find({'$or': [
@@ -131,6 +184,8 @@ def attendance_entries(query, approved=()):
     for a, p in entries:
         if p and 'kiosk_status' in p:
             a['shift'] = p['shift']
+    if defaults:
+        entries.extend(default_shift_entries(entries, defaults, default_dates or query['date']))
     if approved:
         entries.extend(shared_leave_entries(entries, approved, query['date']))
     return sorted(entries, key=lambda entry: (entry[0]['date'], entry[0]['user_id'], entry[0]['shift']['start']))
@@ -183,7 +238,8 @@ def select_today_attendance(entries, leaves, current):
     return {user_id: summary for user_id, (_, summary) in selected.items()}
 
 
-def personal_attendance(user_id, current):
+def personal_attendance(user, current):
+    user_id = user['_id']
     today = current.astimezone(config.TZ).date()
     first_day = today - timedelta(days=6)
     previous_day = today - timedelta(days=1)
@@ -193,9 +249,10 @@ def personal_attendance(user_id, current):
         'start_date': {'$lte': today.isoformat()}, 'end_date': {'$gte': previous_day.isoformat()},
     }))
     # A checkout on the first chart date can belong to a shift that started the evening before.
+    defaults = default_shift_profiles([user])
     entries = attendance_entries({**scope, 'date': {
         '$gte': (first_day - timedelta(days=1)).isoformat(), '$lte': today.isoformat(),
-    }}, leaves)
+    }}, leaves, defaults, {'$gte': previous_day.isoformat(), '$lte': today.isoformat()})
     counts = {day.isoformat(): {'date': day.isoformat(), 'check_ins': 0, 'check_outs': 0}
               for day in dates(first_day, today)}
     for _, punch in entries:
@@ -209,13 +266,9 @@ def personal_attendance(user_id, current):
                     counts[day][counter] += 1
 
     summary = select_today_attendance(entries, leaves, current).get(user_id)
-    if summary is None:
-        shared = [(dict(scope, date=day.isoformat(), shift_id=shift['_id'], shift=shift), None)
-                  for shift in store.db.shifts.find({'active': True})
-                  for day in (previous_day, today) if day.weekday() in shift.get('weekdays', range(7))]
-        summary = select_today_attendance(shared, leaves, current).get(user_id)
     return {'date': today.isoformat(), 'days': list(counts.values()), 'today': summary or {
-        'status': 'not_checked_in', 'shift_name': None, 'check_in': None, 'check_out': None,
+        'status': 'not_scheduled',
+        'shift_name': None, 'check_in': None, 'check_out': None,
     }}
 
 
@@ -227,14 +280,21 @@ def report(user, month, live=False):
         rows = [r for r in closed['rows'] if ids is None or r['user_id'] in ids]
     else:
         rows = []
-        query = {**scoped_query(user), 'date': {'$gte': start, '$lte': end}}
-        users = {u['_id']: u for u in store.db.users.find({}, {'name': 1, 'code': 1})}
-        approved = list(store.db.requests.find({**scoped_query(user), 'status':'approved',
+        scope = scoped_query(user)
+        query = {**scope, 'date': {'$gte': start, '$lte': end}}
+        people_scope = {'_id': scope['user_id']} if scope else {}
+        users = {u['_id']: u for u in store.db.users.find(people_scope, {
+            'name': 1, 'code': 1, 'active': 1, 'joined_date': 1, 'default_shift_id': 1, 'default_shift_from': 1,
+        })}
+        approved = list(store.db.requests.find({**scope, 'status':'approved',
                           'start_date':{'$lte':end}, 'end_date':{'$gte':start}}))
-        for a, record in attendance_entries(query, approved):
+        current = store.now()
+        today = current.astimezone(config.TZ).date().isoformat()
+        defaults = default_shift_profiles(users.values()) if start <= today <= end else {}
+        for a, record in attendance_entries(query, approved, defaults, {'$gte': today, '$lte': today}):
             requests = [r for r in approved if r['user_id']==a['user_id'] and r['start_date']<=a['date']<=r['end_date']]
             employee = users.get(a['user_id'], {})
-            rows.append({**a, **calculate(a, record, requests, store.now()),
+            rows.append({**a, **calculate(a, record, requests, current),
                          'employee_name': employee.get('name', 'Đã nghỉ việc'), 'employee_code': employee.get('code', ''),
                          'source': (record or {}).get('source',''),
                          'holiday': a.get('holiday','')})

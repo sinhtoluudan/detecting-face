@@ -133,7 +133,7 @@ def kiosk_punch(data: KioskFaceFrame, kiosk_key: str = Header(default='', alias=
     if data.action == 'out':
         existing = kiosk_checkout_record(person, current, key)
     else:
-        day, shift, status = kiosk_slot(seen)
+        day, shift, status = kiosk_slot(seen, person)
         check_open(day)
         shift_id = shift['id'] if shift else None
         slot_id = f"kiosk:{candidate}:{day}:{shift_id or 'outside'}"

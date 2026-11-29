@@ -26,6 +26,7 @@ class UserInput(Input):
     password: str | None = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=128)
     role: Role = 'employee'
     department_id: str | None = None
+    default_shift_id: str | None = Field(default=None, min_length=1, max_length=80)
     title: str = Field(default='', max_length=100)
     phone: str = Field(default='', max_length=30)
     joined_date: date

@@ -75,6 +75,7 @@ def test_manager_personal_attendance_excludes_team_punches_and_counts_local_date
     manager_id = 'user-manager'
     day = current.date().isoformat()
     previous_day = '2026-10-31'
+    store.db.users.update_one({'_id': manager_id}, {'$set': {'joined_date': previous_day}})
     store.db.assignments.delete_many({'user_id': manager_id, 'date': {'$in': [day, previous_day]}})
     store.db.attendance.delete_many({'user_id': manager_id})
     night = store.db.shifts.find_one({'_id': 'shift-night'})
@@ -93,7 +94,8 @@ def test_manager_personal_attendance_excludes_team_punches_and_counts_local_date
     coworker = {**punch_for('user-employee'), 'check_out': current}
     store.db.attendance.insert_one(coworker)
     personal = read()
-    assert personal['today']['status'] == 'not_checked_in'
+    assert personal['today']['status'] == 'scheduled'
+    assert personal['today']['shift_name'] == 'Hành chính'
     assert personal['today']['check_in'] is None
     assert len(personal['days']) == 7
     assert all(d['check_ins'] == d['check_outs'] == 0 for d in personal['days'])
@@ -120,9 +122,55 @@ def test_manager_personal_attendance_excludes_team_punches_and_counts_local_date
     ]
 
     store.db.attendance.delete_one({'_id': manager_punch['_id']})
-    assert read()['today']['status'] == 'absent'
+    assert read()['today']['status'] == 'scheduled'
     login('employee')
     assert client.get('/api/attendance/personal').status_code == 403
+
+
+def test_employee_default_shift_is_saved_and_used_without_a_dated_assignment(client, login, monkeypatch):
+    current = datetime(2026, 11, 30, 9, 0, tzinfo=config.TZ)
+    monkeypatch.setattr(store, 'now', lambda: current)
+    login('admin')
+    shift = post(client, '/shifts', shift_payload(name='Ca của nhân viên mới', start='10:00', weekdays=[0]))
+    body = {'name': 'Nhân viên ca mặc định', 'username': 'defaultshift', 'password': 'TestPassword@123',
+            'joined_date': '2026-11-30', 'default_shift_id': shift['id']}
+    implicit = {key: value for key, value in body.items() if key != 'default_shift_id'}
+    assert post(client, '/users', {**implicit, 'username': 'morningstarter'})['default_shift_id'] == 'shift-office'
+    shifts = client.get('/api/shifts').json()
+    assert [row['id'] for row in shifts if row['is_default']] == ['shift-office']
+    assert client.post('/api/users', json={**body, 'default_shift_id': 'missing'}).status_code == 422
+    person = post(client, '/users', body)
+    assert person['default_shift_id'] == shift['id']
+    assert person['default_shift_from'] == '2026-11-30'
+    assert store.db.assignments.count_documents({'user_id': person['id']}) == 0
+
+    url = '/api/users/' + person['id']
+    edit = {key: value for key, value in body.items() if key not in {'password', 'default_shift_id'}}
+    edit.update(code=person['code'], title='Kỹ thuật')
+    updated = client.put(url, json=edit)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()['default_shift_id'] == shift['id']
+
+    def current_status():
+        users = client.get('/api/users?include_attendance=true').json()
+        return next(u['attendance_today'] for u in users if u['id'] == person['id'])
+
+    assert current_status() == 'scheduled'
+    current = current.replace(hour=10)
+    assert current_status() == 'not_checked_in'
+    reports = client.get('/api/dashboard?month=2026-11').json()
+    today_row = next(row for row in reports['today_rows'] if row['user_id'] == person['id'])
+    assert today_row['shift_id'] == shift['id'] and today_row['status'] == 'not_checked_in'
+    current = current.replace(hour=17)
+    assert current_status() == 'absent'
+    current += timedelta(days=1)
+    login('admin')
+    assert current_status() == 'not_scheduled'
+
+    cleared = client.put(url, json={**edit, 'default_shift_id': None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()['default_shift_id'] == 'shift-office'
+    assert cleared.json()['default_shift_from'] == current.date().isoformat()
 
 
 def test_employee_list_attendance_uses_punches_and_overnight_shifts(client, login, monkeypatch):
@@ -131,6 +179,7 @@ def test_employee_list_attendance_uses_punches_and_overnight_shifts(client, logi
     login('manager')
     night = store.db.shifts.find_one({'_id': 'shift-night'})
     previous_day = '2026-10-31'
+    store.db.users.update_one({'_id': 'user-manager'}, {'$set': {'joined_date': previous_day}})
     store.db.assignments.delete_many({
         'user_id': 'user-manager', 'date': {'$in': [previous_day, local_now.date().isoformat()]},
     })
@@ -148,7 +197,7 @@ def test_employee_list_attendance_uses_punches_and_overnight_shifts(client, logi
     response = client.get('/api/users', params={'include_attendance': True})
     assert response.status_code == 200, response.text
     statuses = {row['id']: row['attendance_today'] for row in response.json()}
-    assert statuses == {'user-employee': 'working', 'user-linh': 'checked_out', 'user-manager': 'not_checked_in'}
+    assert statuses == {'user-employee': 'working', 'user-linh': 'checked_out', 'user-manager': 'scheduled'}
     monkeypatch.setattr(store, 'now', lambda: end + timedelta(seconds=1))
     rows = client.get('/api/users', params={'include_attendance': True}).json()
     assert next(row for row in rows if row['id'] == 'user-employee')['attendance_today'] == 'pending_checkout'
@@ -272,7 +321,8 @@ def test_assign_and_delete(client,login):
 
 
 def test_punch_duplicate_checkout(client,login,monkeypatch):
-    login('employee');a=own_assignment();start,end=at_work(monkeypatch,a)
+    a=own_assignment();start,end=at_work(monkeypatch,a)
+    login('employee')
     employee=store.db.users.find_one({'_id':a['user_id']})
     for action in ('in','out'):
         assert client.post('/api/attendance/punch',json={'assignment_id':a['_id'],'action':action}).status_code==403
@@ -284,7 +334,6 @@ def test_punch_duplicate_checkout(client,login,monkeypatch):
     punch(employee,a['_id'],'in')
     reject('in')
     monkeypatch.setattr(store,'now',lambda:end)
-    # Test login sessions may expire during overnight tests; this is a daytime shift.
     punch(employee,a['_id'],'out')
     reject('out')
     r=client.get('/api/reports',params={'month':today()[:7]}).json()
