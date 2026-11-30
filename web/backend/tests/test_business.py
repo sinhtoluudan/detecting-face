@@ -558,6 +558,57 @@ def test_locking_employee_revokes_existing_session(client,login):
     assert client.get('/api/auth/me').status_code==401
 
 
+def test_admin_can_remove_employee_without_losing_attendance_history(client, login, monkeypatch):
+    current = store.now().astimezone(config.TZ).replace(hour=12, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(store, 'now', lambda: current)
+    day = current.date().isoformat()
+    employee_id = 'user-employee'
+    url = '/api/users/' + employee_id
+    assignment = own_assignment(day=day)
+    start, _, _ = bounds(day, assignment['shift'])
+    store.db.attendance.insert_one({'_id': 'punch-for-removed-employee', 'assignment_id': assignment['_id'],
+                                    'user_id': employee_id, 'date': day, 'check_in': start,
+                                    'check_out': current, 'source': 'demo'})
+    future = store.db.assignments.find_one({'user_id': employee_id, 'date': {'$gt': day}}, sort=[('date', 1)])
+    leave = store.db.requests.find_one({'user_id': employee_id})
+
+    login('employee')
+    cookie = client.cookies.get('facecam_session')
+    assert client.delete(url).status_code == 403
+    for username in ('hr', 'manager'):
+        login(username)
+        assert client.delete(url).status_code == 403
+
+    login('admin')
+    assert client.delete('/api/users/user-admin').status_code == 409
+    assert client.delete('/api/users/user-manager').status_code == 409
+    assert client.delete(url).status_code == 200
+    assert client.delete(url).status_code == 200
+    listed = client.get('/api/users?include_attendance=true').json()
+    assert employee_id not in {person['id'] for person in listed}
+    assert store.db.sessions.count_documents({'user_id': employee_id}) == 0
+
+    employee = store.db.users.find_one({'_id': employee_id})
+    assert employee['deleted_at'] and not employee['active']
+    edit_fields = ('code', 'name', 'username', 'role', 'department_id', 'joined_date')
+    assert client.put(url, json={key: employee[key] for key in edit_fields}).status_code == 404
+    assert store.db.requests.find_one({'_id': leave['_id']}) == leave
+    assert store.db.audit.count_documents({'action': 'user.delete', 'target': employee_id}) == 1
+    audit_row = store.db.audit.find_one({'action': 'user.delete', 'target': employee_id})
+    assert audit_row['before']['name'] == employee['name'] and 'password_hash' not in audit_row['before']
+
+    history = client.get('/api/reports', params={'month': day[:7]}).json()['rows']
+    saved = next(row for row in history if row['id'] == assignment['_id'])
+    assert saved['employee_name'] == employee['name'] and saved['check_out']
+    future_report = client.get('/api/reports', params={'month': future['date'][:7]}).json()['rows']
+    assert all(row['id'] != future['_id'] for row in future_report)
+
+    client.cookies.clear()
+    client.cookies.set('facecam_session', cookie)
+    assert client.get('/api/auth/me').status_code == 401
+    assert client.post('/api/auth/login', json={'username': 'employee', 'password': 'TestPassword@123'}).status_code == 401
+
+
 def test_month_close_refuses_pending_requests_and_missing_out(client,login):
     login('admin')
     a=store.db.assignments.find_one({'date':{'$lt':today()[:7]+'-01'}})

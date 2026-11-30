@@ -285,6 +285,7 @@ def report(user, month, live=False):
         people_scope = {'_id': scope['user_id']} if scope else {}
         users = {u['_id']: u for u in store.db.users.find(people_scope, {
             'name': 1, 'code': 1, 'active': 1, 'joined_date': 1, 'default_shift_id': 1, 'default_shift_from': 1,
+            'deleted_at': 1,
         })}
         approved = list(store.db.requests.find({**scope, 'status':'approved',
                           'start_date':{'$lte':end}, 'end_date':{'$gte':start}}))
@@ -292,8 +293,11 @@ def report(user, month, live=False):
         today = current.astimezone(config.TZ).date().isoformat()
         defaults = default_shift_profiles(users.values()) if start <= today <= end else {}
         for a, record in attendance_entries(query, approved, defaults, {'$gte': today, '$lte': today}):
-            requests = [r for r in approved if r['user_id']==a['user_id'] and r['start_date']<=a['date']<=r['end_date']]
             employee = users.get(a['user_id'], {})
+            deleted_at = parse_dt(employee.get('deleted_at'))
+            if not record and deleted_at and a['date'] > deleted_at.astimezone(config.TZ).date().isoformat():
+                continue
+            requests = [r for r in approved if r['user_id']==a['user_id'] and r['start_date']<=a['date']<=r['end_date']]
             rows.append({**a, **calculate(a, record, requests, current),
                          'employee_name': employee.get('name', 'Đã nghỉ việc'), 'employee_code': employee.get('code', ''),
                          'source': (record or {}).get('source',''),

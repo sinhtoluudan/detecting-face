@@ -1,4 +1,4 @@
-﻿param([switch]$CaiDat)
+﻿param([switch]$CaiDat, [switch]$DangKyLienKet)
 $ErrorActionPreference = 'Stop'
 $web = Split-Path $PSScriptRoot -Parent
 $private = Join-Path $env:LOCALAPPDATA 'FaceCam-Kiosk'
@@ -23,6 +23,26 @@ if (!(Test-Path -LiteralPath $keyFile)) {
     [IO.File]::WriteAllText($keyFile, $key)
 }
 $env:FACECAM_KIOSK_KEY = [IO.File]::ReadAllText($keyFile).Trim()
+if ([string]::IsNullOrWhiteSpace($env:FACECAM_KIOSK_KEY)) { throw 'Khóa máy chấm công đang trống.' }
+
+$pythonw = Join-Path $venv 'Scripts\pythonw.exe'
+$cameraScript = Join-Path $PSScriptRoot 'FaceCam-May-Chung.py'
+if (!(Test-Path -LiteralPath $pythonw)) { throw 'Cần Python cho cửa sổ camera. Hãy chạy lại với -CaiDat.' }
+$protocol = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\facecam-kiosk')
+try {
+    $protocol.SetValue('', 'URL:FaceCam attendance camera')
+    $protocol.SetValue('URL Protocol', '')
+    $handler = $protocol.CreateSubKey('shell\open\command')
+    try {
+        $handler.SetValue('', ('"{0}" "{1}" --from-web' -f $pythonw, $cameraScript))
+    } finally {
+        $handler.Dispose()
+    }
+} finally {
+    $protocol.Dispose()
+}
+if ($DangKyLienKet) { return }
+
 Push-Location -LiteralPath $web
 try {
     docker compose up -d --wait
@@ -30,4 +50,4 @@ try {
 } finally {
     Pop-Location
 }
-& $python (Join-Path $PSScriptRoot 'FaceCam-May-Chung.py')
+& $python $cameraScript

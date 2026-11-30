@@ -7,13 +7,16 @@ from .security import current_user, roles, visible_ids, require_visible, passwor
 from .services import get, check_open, dates, bounds, serialized, enriched_assignments, attendance_entries, select_today_attendance, default_shift_profiles, morning_shift
 
 router = APIRouter(tags=['Nhân sự và lịch làm'])
+admin = roles('admin')
 hr = roles('admin','hr')
 management = roles('admin','hr','manager')
 
 @router.get('/users')
 def users(include_attendance: bool = False, user=Depends(current_user)):
     ids = visible_ids(user)
-    query = {} if ids is None else {'_id':{'$in':ids}}
+    query = {'deleted_at': None}
+    if ids is not None:
+        query['_id'] = {'$in': ids}
     people = [store.public(x) for x in store.db.users.find(query, {'password_hash':0}).sort('code',1)]
     if include_attendance and people:
         statuses = employee_attendance_today([person['id'] for person in people])
@@ -103,6 +106,8 @@ def create_user(data: UserCreateInput, user=Depends(hr)):
 @serialized
 def update_user(id: str, data: UserInput, user=Depends(hr)):
     old = get('users',id)
+    if old.get('deleted_at'):
+        raise HTTPException(404, 'Nhân viên đã được xóa khỏi danh sách')
     values = validate_user(data,user,old)
     store.db.users.update_one({'_id':id},{'$set':values})
     if data.password or not data.active or old['role']!=data.role:
@@ -111,6 +116,25 @@ def update_user(id: str, data: UserInput, user=Depends(hr)):
     audit_after = {**after, 'password_changed':True} if data.password else after
     audit(user,'user.update',id,store.public(old),audit_after)
     return after
+
+
+@router.delete('/users/{id}')
+@serialized
+def delete_user(id: str, user=Depends(admin)):
+    if id == user['_id']:
+        raise HTTPException(409, 'Không thể xóa tài khoản đang đăng nhập')
+    target = get('users', id)
+    if target.get('deleted_at'):
+        return {'message': 'Đã xóa nhân viên khỏi danh sách'}
+    if store.db.departments.find_one({'manager_id': id}, {'_id': 1}):
+        raise HTTPException(409, 'Hãy thay quản lý phòng ban trước khi xóa nhân viên này')
+
+    changes = {'active': False, 'deleted_at': store.now()}
+    store.db.users.update_one({'_id': id}, {'$set': changes})
+    store.db.sessions.delete_many({'user_id': id})
+    audit(user, 'user.delete', id, before=store.public(target), after=changes)
+    return {'message': 'Đã xóa nhân viên khỏi danh sách'}
+
 
 @router.get('/departments')
 def departments(user=Depends(hr)):
@@ -156,7 +180,7 @@ def update_department(id: str,data: DepartmentInput,user=Depends(hr)):
 @serialized
 def delete_department(id: str,user=Depends(hr)):
     old=get('departments',id)
-    if store.db.users.count_documents({'department_id':id}):
+    if store.db.users.count_documents({'department_id':id, 'deleted_at': None}):
         raise HTTPException(409,'Phòng ban còn nhân viên, hãy chuyển họ sang phòng khác trước')
     store.db.departments.delete_one({'_id':id})
     audit(user,'department.delete',id,before=store.public(old))

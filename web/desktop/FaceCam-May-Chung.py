@@ -11,7 +11,7 @@ import sys
 from threading import Event
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
@@ -32,6 +32,44 @@ CYAN = '#77e1fa'
 GREEN = '#84edbd'
 AMBER = '#ffcf88'
 ACTION_LABELS = {'in': 'Vào ca', 'out': 'Ra ca'}
+WINDOW_SIGNAL = r'Local\FaceCam.Kiosk.Open'
+
+
+class WindowsLaunch:
+    """Keep one camera window per Windows session and forward repeat clicks to it."""
+
+    def __init__(self):
+        from ctypes import WinDLL, WinError, get_last_error
+        from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR
+
+        api = WinDLL('kernel32', use_last_error=True)
+        api.CreateEventW.argtypes = [HANDLE, BOOL, BOOL, LPCWSTR]
+        api.CreateEventW.restype = HANDLE
+        api.CreateMutexW.argtypes = [HANDLE, BOOL, LPCWSTR]
+        api.CreateMutexW.restype = HANDLE
+        api.SetEvent.argtypes = [HANDLE]
+        api.WaitForSingleObject.argtypes = [HANDLE, DWORD]
+        api.CloseHandle.argtypes = [HANDLE]
+        self.api = api
+        self.event = api.CreateEventW(None, False, False, WINDOW_SIGNAL + '.request')
+        if not self.event:
+            raise WinError(get_last_error())
+        self.instance = api.CreateMutexW(None, False, WINDOW_SIGNAL + '.window')
+        error = get_last_error()
+        if not self.instance:
+            api.CloseHandle(self.event)
+            raise WinError(error)
+        self.already_running = error == 183  # ERROR_ALREADY_EXISTS
+
+    def request_open(self):
+        self.api.SetEvent(self.event)
+
+    def should_open(self):
+        return self.api.WaitForSingleObject(self.event, 0) == 0
+
+    def close(self):
+        self.api.CloseHandle(self.instance)
+        self.api.CloseHandle(self.event)
 
 
 class SharedCamera:
@@ -329,10 +367,51 @@ class SharedCamera:
         self.root.destroy()
 
 
-if __name__ == '__main__':
+def launch_camera(from_web=False):
     key = os.environ.get('FACECAM_KIOSK_KEY')
+    if not key and from_web and os.environ.get('LOCALAPPDATA'):
+        path = Path(os.environ['LOCALAPPDATA']) / 'FaceCam-Kiosk' / 'facecam-kiosk.key'
+        try:
+            key = path.read_text(encoding='utf-8-sig').strip()
+        except OSError:
+            pass
     if not key:
-        raise SystemExit('Hãy mở bằng Bat-may-cham-cong.ps1.')
-    root = tk.Tk()
-    SharedCamera(root, key)
-    root.mainloop()
+        message = 'Hãy mở bằng Bat-may-cham-cong.ps1 để thiết lập máy chấm công.'
+        if from_web:
+            messagebox.showerror('FaceCam', message)
+            return
+        raise SystemExit(message)
+
+    link = WindowsLaunch() if sys.platform == 'win32' else None
+    try:
+        if link and link.already_running:
+            if from_web:
+                link.request_open()
+            return
+
+        root = tk.Tk()
+        camera = SharedCamera(root, key)
+
+        def open_camera():
+            root.deiconify()
+            root.lift()
+            root.focus_force()
+            camera.start()
+
+        def check_web_request():
+            if link.should_open():
+                open_camera()
+            root.after(300, check_web_request)
+
+        if from_web:
+            root.after_idle(open_camera)
+        if link:
+            root.after(300, check_web_request)
+        root.mainloop()
+    finally:
+        if link:
+            link.close()
+
+
+if __name__ == '__main__':
+    launch_camera('--from-web' in sys.argv[1:])
