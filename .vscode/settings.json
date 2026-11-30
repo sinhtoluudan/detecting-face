@@ -1,0 +1,4 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/web/.venv",
+  "python.analysis.extraPaths": ["./web", "./web/backend"]
+}

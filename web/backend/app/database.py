@@ -6,17 +6,24 @@ from . import config
 client = MongoClient(config.MONGO_URI, serverSelectionTimeoutMS=5000, tz_aware=True)
 db = client[config.MONGO_DB]
 
+
 def now():
     return datetime.now(timezone.utc)
+
 
 def uid():
     return uuid4().hex
 
+
 def public(doc):
     if doc is None:
         return None
-    return {('id' if k == '_id' else k): v for k, v in doc.items()
-            if k not in {'password_hash', 'token_hash', 'csrf', 'vectors', 'regions'}}
+    return {
+        ('id' if k == '_id' else k): v
+        for k, v in doc.items()
+        if k not in {'password_hash', 'token_hash', 'csrf', 'vectors', 'regions'}
+    }
+
 
 def indexes():
     db.users.create_index('username', unique=True)

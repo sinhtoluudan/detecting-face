@@ -1,4 +1,5 @@
 """Local template storage and open-set matching; independent of camera/model."""
+
 from pathlib import Path
 from contextlib import contextmanager
 import sqlite3
@@ -21,7 +22,8 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
-            db.executescript('''
+            db.executescript(
+                '''
                 CREATE TABLE IF NOT EXISTS people (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS samples (
@@ -29,7 +31,8 @@ class Store:
                     embedding BLOB NOT NULL,
                     model TEXT NOT NULL DEFAULT 'buffalo_l',
                     FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE);
-            ''')
+            '''
+            )
             columns = {row[1] for row in db.execute("PRAGMA table_info(samples)")}
             if "regions" not in columns:
                 db.execute("ALTER TABLE samples ADD COLUMN regions TEXT")
@@ -55,26 +58,43 @@ class Store:
 
     def people(self):
         with self.connect() as db:
-            return db.execute('''SELECT p.id, p.name, COUNT(s.id) FROM people p
-                LEFT JOIN samples s ON p.id=s.person_id GROUP BY p.id ORDER BY p.name''').fetchall()
+            return db.execute(
+                '''SELECT p.id, p.name, COUNT(s.id) FROM people p
+                LEFT JOIN samples s ON p.id=s.person_id GROUP BY p.id ORDER BY p.name'''
+            ).fetchall()
 
     def add_sample(self, person_id, embedding, regions=None):
         embedding = normalize(embedding)
         cleaned = validate_regions(regions)
-        payload = json.dumps({"version": VERSION, "vectors": {
-            key: value.round(6).tolist() for key,value in cleaned.items()}}, separators=(",", ":")) if cleaned else None
+        payload = (
+            json.dumps(
+                {
+                    "version": VERSION,
+                    "vectors": {key: value.round(6).tolist() for key, value in cleaned.items()},
+                },
+                separators=(",", ":"),
+            )
+            if cleaned
+            else None
+        )
         with self.connect() as db:
-            old = db.execute("SELECT id,embedding,regions FROM samples WHERE person_id=?", (person_id,)).fetchall()
+            old = db.execute(
+                "SELECT id,embedding,regions FROM samples WHERE person_id=?", (person_id,)
+            ).fetchall()
             for sample_id, blob, previous_regions in old:
                 if float(np.frombuffer(blob, dtype=np.float32) @ embedding) > 0.9995:
                     if payload and not previous_regions:
-                        db.execute("UPDATE samples SET regions=? WHERE id=?", (payload,sample_id))
+                        db.execute("UPDATE samples SET regions=? WHERE id=?", (payload, sample_id))
                         return "updated"
-                    raise ValueError("Mẫu gần như trùng. Hãy đổi góc hoặc biểu cảm nhẹ rồi chụp lại.")
+                    raise ValueError(
+                        "Mẫu gần như trùng. Hãy đổi góc hoặc biểu cảm nhẹ rồi chụp lại."
+                    )
             if len(old) >= 60:
                 raise ValueError("Đã đủ 60 mẫu. Xóa hồ sơ và đăng ký lại nếu cần.")
-            db.execute("INSERT INTO samples(person_id,embedding,regions) VALUES (?,?,?)",
-                       (person_id, embedding.tobytes(),payload))
+            db.execute(
+                "INSERT INTO samples(person_id,embedding,regions) VALUES (?,?,?)",
+                (person_id, embedding.tobytes(), payload),
+            )
         return "added"
 
     def delete_person(self, person_id):
@@ -84,11 +104,14 @@ class Store:
     def gallery(self):
         result = {}
         with self.connect() as db:
-            rows = db.execute('''SELECT p.id,p.name,s.embedding,s.regions FROM people p
-                JOIN samples s ON p.id=s.person_id WHERE s.model='buffalo_l' ''').fetchall()
+            rows = db.execute(
+                '''SELECT p.id,p.name,s.embedding,s.regions FROM people p
+                JOIN samples s ON p.id=s.person_id WHERE s.model='buffalo_l' '''
+            ).fetchall()
         for person_id, name, blob, regions in rows:
-            result.setdefault(person_id, {"name": name, "vectors": [], "regions": []})["vectors"].append(
-                normalize(np.frombuffer(blob, dtype=np.float32)))
+            result.setdefault(person_id, {"name": name, "vectors": [], "regions": []})[
+                "vectors"
+            ].append(normalize(np.frombuffer(blob, dtype=np.float32)))
             if regions:
                 payload = json.loads(regions)
                 if payload.get("version") == VERSION:

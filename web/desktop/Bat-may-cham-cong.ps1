@@ -4,6 +4,40 @@ $web = Split-Path $PSScriptRoot -Parent
 $private = Join-Path $env:LOCALAPPDATA 'FaceCam-Kiosk'
 $venv = Join-Path $private 'venv'
 $python = Join-Path $venv 'Scripts\python.exe'
+
+function Save-KioskComposeKey($path, $key) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+        Write-Warning 'Chưa có web/.env. Hãy chuẩn bị tệp này và đăng ký lại liên kết để Docker tự nạp khóa camera.'
+        return
+    }
+    $reader = [IO.StreamReader]::new($path, [Text.UTF8Encoding]::new($false))
+    try {
+        $contents = $reader.ReadToEnd()
+        $encoding = $reader.CurrentEncoding
+    } finally {
+        $reader.Dispose()
+    }
+    $escapedKey = $key.Replace('\', '\\').Replace('"', '\"').Replace('$', '$$')
+    $line = 'FACECAM_KIOSK_KEY="' + $escapedKey + '"'
+    $pattern = '(?m)^[ \t]*(?:export[ \t]+)?FACECAM_KIOSK_KEY[ \t]*[=:][^\r\n]*'
+    if ([regex]::IsMatch($contents, $pattern)) {
+        $updated = [regex]::Replace($contents, $pattern, [Text.RegularExpressions.MatchEvaluator]{ $line })
+    } else {
+        $newline = if ($contents.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $separator = if ($contents -and !$contents.EndsWith("`n")) { $newline } else { '' }
+        $updated = $contents + $separator + $line + $newline
+    }
+    if ($updated -ceq $contents) { return }
+
+    $temporary = "$path.$([IO.Path]::GetRandomFileName()).tmp"
+    try {
+        [IO.File]::WriteAllText($temporary, $updated, $encoding)
+        [IO.File]::Replace($temporary, $path, [NullString]::Value)
+    } finally {
+        [IO.File]::Delete($temporary)
+    }
+}
+
 if ($CaiDat) {
     if (!(Test-Path -LiteralPath $python)) {
         py -3.11 -m venv $venv
@@ -28,6 +62,7 @@ if ([string]::IsNullOrWhiteSpace($env:FACECAM_KIOSK_KEY)) { throw 'Khóa máy ch
 $pythonw = Join-Path $venv 'Scripts\pythonw.exe'
 $cameraScript = Join-Path $PSScriptRoot 'FaceCam-May-Chung.py'
 if (!(Test-Path -LiteralPath $pythonw)) { throw 'Cần Python cho cửa sổ camera. Hãy chạy lại với -CaiDat.' }
+Save-KioskComposeKey (Join-Path $web '.env') $env:FACECAM_KIOSK_KEY
 $protocol = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\facecam-kiosk')
 try {
     $protocol.SetValue('', 'URL:FaceCam attendance camera')

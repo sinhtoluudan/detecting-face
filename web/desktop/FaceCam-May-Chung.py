@@ -1,4 +1,5 @@
 """Windows webcam client for the shared attendance API."""
+
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -96,43 +97,70 @@ class SharedCamera:
 
         header = tk.Frame(root, bg=BG)
         header.pack(fill='x', padx=20, pady=(14, 8))
-        self.label(header, 'FaceCam · Chấm công khuôn mặt', bg=BG, size=17, bold=True).pack(anchor='w')
+        self.label(header, 'FaceCam · Chấm công khuôn mặt', bg=BG, size=17, bold=True).pack(
+            anchor='w'
+        )
         controls = tk.Frame(header, bg=BG)
         controls.pack(fill='x', pady=(8, 0))
         self.label(controls, 'Camera', bg=BG, fg=MUTED).pack(side='left')
-        ttk.Spinbox(controls, from_=0, to=10, width=3, textvariable=self.index).pack(side='left', padx=6)
+        ttk.Spinbox(controls, from_=0, to=10, width=3, textvariable=self.index).pack(
+            side='left', padx=6
+        )
         self.start_button = ttk.Button(controls, text='Bật camera', command=self.start)
         self.start_button.pack(side='left', padx=3)
-        self.stop_button = ttk.Button(controls, text='Tắt camera', command=self.stop, state='disabled')
+        self.stop_button = ttk.Button(
+            controls, text='Tắt camera', command=self.stop, state='disabled'
+        )
         self.stop_button.pack(side='left', padx=3)
 
         self.content = tk.Frame(root, bg=BG)
         self.content.pack(fill='both', expand=True, padx=20, pady=(4, 16))
         self.left = tk.Frame(self.content, bg=PANEL)
-        self.preview = tk.Canvas(self.left, bg=VIDEO, highlightthickness=1,
-                                 highlightbackground='#2f7194', width=1, height=1)
+        self.preview = tk.Canvas(
+            self.left,
+            bg=VIDEO,
+            highlightthickness=1,
+            highlightbackground='#2f7194',
+            width=1,
+            height=1,
+        )
         self.preview.pack(fill='both', expand=True, padx=12, pady=(12, 6))
         self.preview.bind('<Configure>', self.draw_preview)
         self.label(self.left, 'Đưa khuôn mặt vào giữa khung', size=13, bold=True).pack()
-        self.label(self.left, 'Nhìn thẳng và giữ yên để hệ thống xác nhận.', fg=MUTED).pack(pady=(1, 10))
+        self.label(self.left, 'Nhìn thẳng và giữ yên để hệ thống xác nhận.', fg=MUTED).pack(
+            pady=(1, 10)
+        )
 
         self.right = tk.Frame(self.content, bg=PANEL)
         modes = tk.Frame(self.right, bg=PANEL)
         modes.pack(pady=(12, 0))
         self.mode_buttons = []
         for action, title in ACTION_LABELS.items():
-            button = tk.Radiobutton(modes, text=title, variable=self.action, value=action,
-                                    command=self.change_mode, indicatoron=False, width=10,
-                                    bg=VIDEO, fg=TEXT, activebackground='#245471',
-                                    activeforeground=TEXT, selectcolor='#235570',
-                                    disabledforeground=MUTED, relief='flat', padx=6, pady=4)
+            button = tk.Radiobutton(
+                modes,
+                text=title,
+                variable=self.action,
+                value=action,
+                command=self.change_mode,
+                indicatoron=False,
+                width=10,
+                bg=VIDEO,
+                fg=TEXT,
+                activebackground='#245471',
+                activeforeground=TEXT,
+                selectcolor='#235570',
+                disabledforeground=MUTED,
+                relief='flat',
+                padx=6,
+                pady=4,
+            )
             button.pack(side='left', padx=3)
             self.mode_buttons.append(button)
 
         self.result = tk.Frame(self.right, bg=PANEL)
         self.result.pack(fill='both', expand=True, padx=14, pady=5)
         summary = tk.Frame(self.result, bg=PANEL)
-        summary.place(relx=.5, rely=.5, relwidth=1, anchor='center')
+        summary.place(relx=0.5, rely=0.5, relwidth=1, anchor='center')
         self.icon = tk.Canvas(summary, bg=PANEL, width=52, height=52, highlightthickness=0)
         self.icon.pack()
         self.heading = self.label(summary, '', size=16, bold=True)
@@ -141,8 +169,11 @@ class SharedCamera:
         self.details.pack(fill='x')
         self.result.bind('<Configure>', self.wrap_result)
 
-        ttk.Button(self.right, text='Hồ sơ khuôn mặt', command=lambda: webbrowser.open(
-            'http://localhost:3000/faces')).pack(pady=(0, 10))
+        ttk.Button(
+            self.right,
+            text='Hồ sơ khuôn mặt',
+            command=lambda: webbrowser.open('http://localhost:3000/faces'),
+        ).pack(pady=(0, 10))
         self.set_status('off', 'Camera chưa bật', 'Chọn Vào ca hoặc Ra ca, rồi bật camera.')
         root.bind('<Configure>', self.layout)
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -150,8 +181,14 @@ class SharedCamera:
 
     @staticmethod
     def label(parent, text, *, bg=PANEL, fg=TEXT, size=11, bold=False):
-        return tk.Label(parent, text=text, bg=bg, fg=fg, justify='center',
-                        font=('Segoe UI', size, 'bold' if bold else 'normal'))
+        return tk.Label(
+            parent,
+            text=text,
+            bg=bg,
+            fg=fg,
+            justify='center',
+            font=('Segoe UI', size, 'bold' if bold else 'normal'),
+        )
 
     def layout(self, event):
         if event.widget != self.root:
@@ -164,8 +201,13 @@ class SharedCamera:
         self.content.columnconfigure(1, weight=0 if compact else 2, minsize=0 if compact else 300)
         self.content.rowconfigure(0, weight=1)
         self.content.rowconfigure(1, weight=0, minsize=300 if compact else 0)
-        self.left.grid(row=0, column=0, sticky='nsew', padx=(0, 0 if compact else 14),
-                       pady=(0, 10 if compact else 0))
+        self.left.grid(
+            row=0,
+            column=0,
+            sticky='nsew',
+            padx=(0, 0 if compact else 14),
+            pady=(0, 10 if compact else 0),
+        )
         self.right.grid(row=int(compact), column=int(not compact), sticky='nsew')
 
     def wrap_result(self, event):
@@ -186,7 +228,9 @@ class SharedCamera:
             self.icon.create_text(26, 26, text='!', fill=color, font=('Segoe UI', 17, 'bold'))
         else:
             self.icon.create_oval(21, 13, 31, 23, outline=color, width=2)
-            self.icon.create_arc(15, 26, 37, 45, start=0, extent=180, style='arc', outline=color, width=2)
+            self.icon.create_arc(
+                15, 26, 37, 45, start=0, extent=180, style='arc', outline=color, width=2
+            )
 
     def change_mode(self):
         self.attempt_id = uuid4().hex
@@ -194,13 +238,17 @@ class SharedCamera:
             self.waiting()
             self.next_scan = time.monotonic()
         elif self.worker is None:
-            self.set_status('off', 'Camera chưa bật', 'Bật camera để chấm ' + self.action_title().lower() + '.')
+            self.set_status(
+                'off', 'Camera chưa bật', 'Bật camera để chấm ' + self.action_title().lower() + '.'
+            )
 
     def action_title(self):
         return ACTION_LABELS[self.action.get()]
 
     def waiting(self):
-        self.set_status('waiting', 'Đang chờ nhận diện', f'{self.action_title()} · Đưa một khuôn mặt vào khung.')
+        self.set_status(
+            'waiting', 'Đang chờ nhận diện', f'{self.action_title()} · Đưa một khuôn mặt vào khung.'
+        )
 
     def start(self):
         if self.worker is not None:
@@ -238,7 +286,11 @@ class SharedCamera:
         if self.pending and self.pending.done():
             pending = self.pending
             self.pending = None
-            if self.worker and not self.worker.stop_event.is_set() and self.pending_id == self.attempt_id:
+            if (
+                self.worker
+                and not self.worker.stop_event.is_set()
+                and self.pending_id == self.attempt_id
+            ):
                 self.show_result(*pending.result())
             for button in self.mode_buttons:
                 button.configure(state='normal')
@@ -276,10 +328,14 @@ class SharedCamera:
             if self.success:
                 self.waiting()
             self.pending_id = self.attempt_id
-            self.pending = self.pool.submit(self.scan, self.frame, self.action.get(), self.attempt_id)
+            self.pending = self.pool.submit(
+                self.scan, self.frame, self.action.get(), self.attempt_id
+            )
             for button in self.mode_buttons:
                 button.configure(state='disabled')
-            self.set_status('working', 'Đang xử lý', f'{self.action_title()} · Giữ mặt trong khung.')
+            self.set_status(
+                'working', 'Đang xử lý', f'{self.action_title()} · Giữ mặt trong khung.'
+            )
 
     def draw_preview(self, _event=None):
         self.preview.delete('all')
@@ -287,17 +343,26 @@ class SharedCamera:
         cx, cy = width / 2, height / 2
         if self.frame is None:
             self.preview_photo = None
-            self.preview.create_text(cx, cy, text='Camera trực tiếp', fill=MUTED, font=('Segoe UI', 12))
+            self.preview.create_text(
+                cx, cy, text='Camera trực tiếp', fill=MUTED, font=('Segoe UI', 12)
+            )
             return
         live = self.frame.copy()
         live.thumbnail((max(1, width - 2), max(1, height - 2)), Image.Resampling.BILINEAR)
         self.preview_photo = ImageTk.PhotoImage(live)
         self.preview.create_image(cx, cy, image=self.preview_photo)
         # Keep the guide within the visible video, including when the window is narrow.
-        half_width, half_height = live.width * .23, live.height * .36
+        half_width, half_height = live.width * 0.23, live.height * 0.36
         color = GREEN if self.success else CYAN
-        self.preview.create_rectangle(cx - half_width, cy - half_height, cx + half_width, cy + half_height,
-                                      outline=color, dash=(5, 5), width=2)
+        self.preview.create_rectangle(
+            cx - half_width,
+            cy - half_height,
+            cx + half_width,
+            cy + half_height,
+            outline=color,
+            dash=(5, 5),
+            width=2,
+        )
         arm = min(18, half_width / 2, half_height / 2)
         for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
             x, y = cx + dx * half_width, cy + dy * half_height
@@ -310,7 +375,10 @@ class SharedCamera:
             employee = result['employee']
             employee_code = f" · Mã {employee['code']}" if employee.get('code') else ''
             shift = f" · {result['shift_name']}" if result.get('shift_name') else ''
-            lines = [f"{employee['name']}{employee_code}", f"Lượt vào · {result['status_label']}{shift}"]
+            lines = [
+                f"{employee['name']}{employee_code}",
+                f"Lượt vào · {result['status_label']}{shift}",
+            ]
             for field, label in (('check_in', 'Giờ vào'), ('check_out', 'Giờ ra')):
                 if result.get(field):
                     stamp = datetime.fromisoformat(result[field])
@@ -333,12 +401,21 @@ class SharedCamera:
         image.thumbnail((640, 480))
         buffer = BytesIO()
         image.save(buffer, format='JPEG', quality=88)
-        data = json.dumps({'image': base64.b64encode(buffer.getvalue()).decode('ascii'),
-                           'action': action, 'attempt_id': attempt_id}).encode()
-        request = Request('http://127.0.0.1:8000/api/faces/kiosk/punch', data=data, headers={
-            'Content-Type': 'application/json',
-            'X-FaceCam-Kiosk': self.key,
-        })
+        data = json.dumps(
+            {
+                'image': base64.b64encode(buffer.getvalue()).decode('ascii'),
+                'action': action,
+                'attempt_id': attempt_id,
+            }
+        ).encode()
+        request = Request(
+            'http://127.0.0.1:8000/api/faces/kiosk/punch',
+            data=data,
+            headers={
+                'Content-Type': 'application/json',
+                'X-FaceCam-Kiosk': self.key,
+            },
+        )
         try:
             with build_opener(ProxyHandler({})).open(request, timeout=95) as response:
                 result = json.load(response)
@@ -353,7 +430,9 @@ class SharedCamera:
                     return exc.code, {'message': result['detail']}
             except (ValueError, OSError):
                 pass
-            return exc.code, {'message': f'Máy chủ trả lỗi {exc.code}. Kiểm tra phiên bản API FaceCam.'}
+            return exc.code, {
+                'message': f'Máy chủ trả lỗi {exc.code}. Kiểm tra phiên bản API FaceCam.'
+            }
         except (URLError, OSError):
             return 0, {'message': 'Chưa kết nối được máy chủ FaceCam ở cổng 8000.'}
         except ValueError:

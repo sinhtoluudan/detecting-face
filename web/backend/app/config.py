@@ -7,7 +7,9 @@ load_dotenv(Path(__file__).resolve().parents[1] / '.env')
 MONGO_URI = os.getenv('MONGO_URI', 'mongodb://localhost:27017')
 MONGO_DB = os.getenv('MONGO_DB', 'facecam_attendance')
 TZ = ZoneInfo('Asia/Ho_Chi_Minh')
-ALLOWED_ORIGINS = os.getenv('ALLOWED_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(',')
+ALLOWED_ORIGINS = os.getenv('ALLOWED_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(
+    ','
+)
 COOKIE_SECURE = os.getenv('COOKIE_SECURE', 'false').lower() == 'true'
 SEED_DEMO = os.getenv('SEED_DEMO', 'false').lower() == 'true'
 DEMO_PASSWORD = os.getenv('DEMO_PASSWORD', '')

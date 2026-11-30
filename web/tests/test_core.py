@@ -13,8 +13,10 @@ def vector(axis=0):
 
 class MatchingTests(unittest.TestCase):
     def test_registered_identity(self):
-        gallery = {"khang": {"name": "Khang", "vectors": [vector()] * 5},
-                   "long": {"name": "Long", "vectors": [vector(1)] * 5}}
+        gallery = {
+            "khang": {"name": "Khang", "vectors": [vector()] * 5},
+            "long": {"name": "Long", "vectors": [vector(1)] * 5},
+        }
         self.assertEqual(match(vector(), gallery)[0], "khang")
 
     def test_unknown_is_not_forced_to_nearest_person(self):

@@ -1,6 +1,6 @@
-import {requestLabels, roles, Row, statusLabels, vnDate} from './api';
+import { requestLabels, roles, Row, statusLabels, vnDate } from './api';
 
-type AuditContext = {users: Row[], departments: Row[], shifts: Row[]};
+type AuditContext = { users: Row[]; departments: Row[]; shifts: Row[] };
 
 const actionLabels: Record<string, string> = {
   'account.password': 'Đổi mật khẩu',
@@ -34,40 +34,96 @@ const actionLabels: Record<string, string> = {
 };
 
 const fieldLabels: Record<string, string> = {
-  code: 'Mã nhân viên', name: 'Tên', username: 'Tên đăng nhập', role: 'Vai trò',
-  department_id: 'Phòng ban', title: 'Chức danh', phone: 'Số điện thoại',
-  default_shift_id: 'Ca làm mặc định', default_shift_from: 'Ngày áp dụng ca mặc định',
-  joined_date: 'Ngày vào làm', active: 'Trạng thái', password_changed: 'Mật khẩu đăng nhập',
+  code: 'Mã nhân viên',
+  name: 'Tên',
+  username: 'Tên đăng nhập',
+  role: 'Vai trò',
+  department_id: 'Phòng ban',
+  title: 'Chức danh',
+  phone: 'Số điện thoại',
+  default_shift_id: 'Ca làm mặc định',
+  default_shift_from: 'Ngày áp dụng ca mặc định',
+  joined_date: 'Ngày vào làm',
+  active: 'Trạng thái',
+  password_changed: 'Mật khẩu đăng nhập',
   deleted_at: 'Thời điểm xóa',
-  description: 'Mô tả', manager_id: 'Quản lý phòng ban', start: 'Bắt đầu', end: 'Kết thúc',
-  break_start: 'Bắt đầu nghỉ giữa ca', break_end: 'Kết thúc nghỉ giữa ca',
-  grace_minutes: 'Số phút cho phép đi trễ', color: 'Màu ca', weekdays: 'Ngày trong tuần',
-  user_id: 'Nhân viên', user_ids: 'Nhân viên được phân ca', shift_id: 'Ca làm', shift_name: 'Ca làm',
-  start_date: 'Ngày bắt đầu', end_date: 'Ngày kết thúc', date: 'Ngày',
-  holiday: 'Ngày nghỉ lễ', assignments_updated: 'Số lượt phân ca cập nhật',
-  type: 'Loại đơn', reason: 'Lý do', paid: 'Nghỉ hưởng lương', leave_hours: 'Số giờ nghỉ',
-  check_in: 'Giờ vào ca', check_out: 'Giờ tan ca', status: 'Trạng thái đơn',
-  reviewer_name: 'Người duyệt', review_note: 'Phản hồi', reviewed_at: 'Thời điểm duyệt',
-  source: 'Nguồn chấm công', out_source: 'Nguồn chấm tan ca', kiosk_status: 'Trạng thái lúc vào',
-  locked: 'Trạng thái bảng công', rows: 'Số dòng bảng công', samples: 'Số mẫu khuôn mặt',
-  count: 'Số lượt phân ca', collections: 'Nhóm dữ liệu được bổ sung', shift: 'Ca làm',
+  description: 'Mô tả',
+  manager_id: 'Quản lý phòng ban',
+  start: 'Bắt đầu',
+  end: 'Kết thúc',
+  break_start: 'Bắt đầu nghỉ giữa ca',
+  break_end: 'Kết thúc nghỉ giữa ca',
+  grace_minutes: 'Số phút cho phép đi trễ',
+  color: 'Màu ca',
+  weekdays: 'Ngày trong tuần',
+  user_id: 'Nhân viên',
+  user_ids: 'Nhân viên được phân ca',
+  shift_id: 'Ca làm',
+  shift_name: 'Ca làm',
+  start_date: 'Ngày bắt đầu',
+  end_date: 'Ngày kết thúc',
+  date: 'Ngày',
+  holiday: 'Ngày nghỉ lễ',
+  assignments_updated: 'Số lượt phân ca cập nhật',
+  type: 'Loại đơn',
+  reason: 'Lý do',
+  paid: 'Nghỉ hưởng lương',
+  leave_hours: 'Số giờ nghỉ',
+  check_in: 'Giờ vào ca',
+  check_out: 'Giờ tan ca',
+  status: 'Trạng thái đơn',
+  reviewer_name: 'Người duyệt',
+  review_note: 'Phản hồi',
+  reviewed_at: 'Thời điểm duyệt',
+  source: 'Nguồn chấm công',
+  out_source: 'Nguồn chấm tan ca',
+  kiosk_status: 'Trạng thái lúc vào',
+  locked: 'Trạng thái bảng công',
+  rows: 'Số dòng bảng công',
+  samples: 'Số mẫu khuôn mặt',
+  count: 'Số lượt phân ca',
+  collections: 'Nhóm dữ liệu được bổ sung',
+  shift: 'Ca làm',
 };
 
 const collectionLabels: Record<string, string> = {
-  assignments: 'Phân ca', attendance: 'Chấm công', audit: 'Lịch sử thao tác',
-  departments: 'Phòng ban', face_attempts: 'Lượt nhận diện đang xử lý',
-  face_profiles: 'Hồ sơ khuôn mặt', holidays: 'Ngày nghỉ lễ', months: 'Bảng công tháng',
-  rate_limits: 'Giới hạn thao tác', requests: 'Đơn đề nghị', sessions: 'Phiên đăng nhập',
-  shifts: 'Ca làm', users: 'Nhân viên',
+  assignments: 'Phân ca',
+  attendance: 'Chấm công',
+  audit: 'Lịch sử thao tác',
+  departments: 'Phòng ban',
+  face_attempts: 'Lượt nhận diện đang xử lý',
+  face_profiles: 'Hồ sơ khuôn mặt',
+  holidays: 'Ngày nghỉ lễ',
+  months: 'Bảng công tháng',
+  rate_limits: 'Giới hạn thao tác',
+  requests: 'Đơn đề nghị',
+  sessions: 'Phiên đăng nhập',
+  shifts: 'Ca làm',
+  users: 'Nhân viên',
 };
 
 const sources: Record<string, string> = {
-  face: 'Camera', manual: 'Nhập tay', correction: 'Đơn bổ sung công', demo: 'Dữ liệu mẫu',
+  face: 'Camera',
+  manual: 'Nhập tay',
+  correction: 'Đơn bổ sung công',
+  demo: 'Dữ liệu mẫu',
 };
 const weekdays = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật'];
-const metadata = new Set(['id', '_id', 'created_at', 'updated_at', 'assignment_id', 'request_id', 'reviewer_id', 'single_scan']);
+const metadata = new Set([
+  'id',
+  '_id',
+  'created_at',
+  'updated_at',
+  'assignment_id',
+  'request_id',
+  'reviewer_id',
+  'single_scan',
+]);
 const localClock = new Intl.DateTimeFormat('vi-VN', {
-  timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  timeZone: 'Asia/Ho_Chi_Minh',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -90,11 +146,14 @@ function fieldLabel(field: string, action: string): string {
     if (action.startsWith('shift.')) return 'Tên ca làm';
     if (action.startsWith('holiday.')) return 'Tên ngày nghỉ';
   }
-  return field.split('.').map(part => fieldLabels[part] ?? part.replaceAll('_', ' ')).join(' · ');
+  return field
+    .split('.')
+    .map((part) => fieldLabels[part] ?? part.replaceAll('_', ' '))
+    .join(' · ');
 }
 
-function employeeName(id: unknown, {users}: AuditContext): string {
-  const person = users.find(user => user.id === id);
+function employeeName(id: unknown, { users }: AuditContext): string {
+  const person = users.find((user) => user.id === id);
   return person ? [person.name, person.code].filter(Boolean).join(' · ') : String(id ?? '');
 }
 
@@ -103,14 +162,22 @@ function formatValue(value: unknown, field: string, action: string, context: Aud
   const key = field.split('.').at(-1) ?? field;
   if (Array.isArray(value)) {
     if (!value.length) return '—';
-    if (key === 'weekdays') return value.map(day => weekdays[day] ?? String(day)).join(', ');
-    if (key === 'user_ids') return value.map(id => employeeName(id, context)).join(', ');
-    if (key === 'collections') return value.map(name => collectionLabels[name] ?? String(name)).join(', ');
-    return value.map(item => formatValue(item, key, action, context)).join(', ');
+    if (key === 'weekdays') return value.map((day) => weekdays[day] ?? String(day)).join(', ');
+    if (key === 'user_ids') return value.map((id) => employeeName(id, context)).join(', ');
+    if (key === 'collections')
+      return value.map((name) => collectionLabels[name] ?? String(name)).join(', ');
+    return value.map((item) => formatValue(item, key, action, context)).join(', ');
   }
   if (typeof value === 'boolean') {
     if (key === 'locked') return value ? 'Đã chốt' : 'Đang mở';
-    if (key === 'active') return action.startsWith('shift.') ? (value ? 'Đang sử dụng' : 'Ngưng sử dụng') : (value ? 'Hoạt động' : 'Đã khóa');
+    if (key === 'active')
+      return action.startsWith('shift.')
+        ? value
+          ? 'Đang sử dụng'
+          : 'Ngưng sử dụng'
+        : value
+          ? 'Hoạt động'
+          : 'Đã khóa';
     if (key === 'password_changed') return value ? 'Đã cập nhật' : '—';
     return value ? 'Có' : 'Không';
   }
@@ -120,8 +187,10 @@ function formatValue(value: unknown, field: string, action: string, context: Aud
   if (key === 'type') return requestLabels[value] ?? value;
   if (key === 'status' || key === 'kiosk_status') return statusLabels[value] ?? value;
   if (key === 'source' || key === 'out_source') return sources[value] ?? value;
-  if (key === 'department_id') return context.departments.find(row => row.id === value)?.name ?? value;
-  if (key === 'shift_id' || key === 'default_shift_id') return context.shifts.find(row => row.id === value)?.name ?? value;
+  if (key === 'department_id')
+    return context.departments.find((row) => row.id === value)?.name ?? value;
+  if (key === 'shift_id' || key === 'default_shift_id')
+    return context.shifts.find((row) => row.id === value)?.name ?? value;
   if (key === 'user_id' || key === 'manager_id') return employeeName(value, context);
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
     const stamp = new Date(value);
@@ -137,37 +206,53 @@ function formatValue(value: unknown, field: string, action: string, context: Aud
 }
 
 function subjectLabel(row: Row, context: AuditContext): string {
-  const {action, target} = row;
-  const snapshot = {...row.before, ...row.after, ...row.subject};
+  const { action, target } = row;
+  const snapshot = { ...row.before, ...row.after, ...row.subject };
   if (action.startsWith('user.') && snapshot.name) {
     return [snapshot.name, snapshot.code].filter(Boolean).join(' · ');
   }
-  if (action.startsWith('month.') && typeof target === 'string') return `Tháng ${target.slice(5)}/${target.slice(0, 4)}`;
-  if (action.startsWith('face.') || action === 'account.password') return employeeName(target, context);
+  if (action.startsWith('month.') && typeof target === 'string')
+    return `Tháng ${target.slice(5)}/${target.slice(0, 4)}`;
+  if (action.startsWith('face.') || action === 'account.password')
+    return employeeName(target, context);
   if (snapshot.user_id) {
-    return [employeeName(snapshot.user_id, context), snapshot.date && vnDate(snapshot.date)].filter(Boolean).join(' · ');
+    return [employeeName(snapshot.user_id, context), snapshot.date && vnDate(snapshot.date)]
+      .filter(Boolean)
+      .join(' · ');
   }
-  return snapshot.name ?? snapshot.shift_name ?? (action.startsWith('holiday.') ? vnDate(target) : '');
+  return (
+    snapshot.name ?? snapshot.shift_name ?? (action.startsWith('holiday.') ? vnDate(target) : '')
+  );
 }
 
 export function presentAudit(row: Row, context: AuditContext) {
-  const {action} = row;
+  const { action } = row;
   const before = new Map(fields(row.before));
   // Older cancellation records captured the request before the update only.
-  const after = new Map(fields(row.after ?? (action === 'request.cancel' && before.has('status') ? {status: 'cancelled'} : null)));
+  const after = new Map(
+    fields(
+      row.after ??
+        (action === 'request.cancel' && before.has('status') ? { status: 'cancelled' } : null)
+    )
+  );
   // Some actions persist only the fields written in the after snapshot.
   const keys = after.size ? [...after.keys()] : [...before.keys()];
-  const changes = keys.flatMap(key => {
+  const changes = keys.flatMap((key) => {
     const previous = formatValue(before.get(key), key, action, context);
     const next = formatValue(after.get(key), key, action, context);
-    return previous === next ? [] : [{key, label: fieldLabel(key, action), before: previous, after: next}];
+    return previous === next
+      ? []
+      : [{ key, label: fieldLabel(key, action), before: previous, after: next }];
   });
   return {
     actionLabel: actionLabels[action] ?? action,
     subject: subjectLabel(row, context),
     changes,
-    emptyDetail: action === 'account.password' ? 'Đã cập nhật mật khẩu đăng nhập.'
-      : keys.length ? 'Các giá trị đã lưu giống nhau.'
-      : 'Bản ghi này chỉ lưu thông tin thao tác.',
+    emptyDetail:
+      action === 'account.password'
+        ? 'Đã cập nhật mật khẩu đăng nhập.'
+        : keys.length
+          ? 'Các giá trị đã lưu giống nhau.'
+          : 'Bản ghi này chỉ lưu thông tin thao tác.',
   };
 }

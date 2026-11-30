@@ -1,15 +1,25 @@
 """Experimental regional support. Never identifies someone on texture alone."""
+
 import numpy as np
 
 VERSION = "eye-aligned-hog-lbp-v1"
 DIMENSION = 304
 LABELS = {
-    "eye_left": "Mắt trái ảnh", "eye_right": "Mắt phải ảnh",
-    "brow_left": "Mày trái ảnh", "brow_right": "Mày phải ảnh",
-    "forehead": "Trán (ước lượng)", "nose": "Mũi",
+    "eye_left": "Mắt trái ảnh",
+    "eye_right": "Mắt phải ảnh",
+    "brow_left": "Mày trái ảnh",
+    "brow_right": "Mày phải ảnh",
+    "forehead": "Trán (ước lượng)",
+    "nose": "Mũi",
 }
-WEIGHTS = {"eye_left": 0.25, "eye_right": 0.25, "brow_left": 0.10,
-           "brow_right": 0.10, "forehead": 0.15, "nose": 0.15}
+WEIGHTS = {
+    "eye_left": 0.25,
+    "eye_right": 0.25,
+    "brow_left": 0.10,
+    "brow_right": 0.10,
+    "forehead": 0.15,
+    "nose": 0.15,
+}
 
 
 def validate_regions(regions):
@@ -54,5 +64,6 @@ def support_identity(candidate, query, gallery, enabled, **options):
     if candidate is None:
         return None, None, {}, "Toàn mặt chưa đạt: không gán tên bằng kết cấu da"
     passed, score, scores, reason = check_regions(
-        query, gallery[candidate].get("regions", []), enabled, **options)
+        query, gallery[candidate].get("regions", []), enabled, **options
+    )
     return candidate if passed else None, score, scores, reason
