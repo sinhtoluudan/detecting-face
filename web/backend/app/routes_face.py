@@ -9,7 +9,7 @@ from .face_service import extract, normalize, match, gallery
 from .calculations import CHECKOUT_WINDOW, bounds, parse_dt
 
 router=APIRouter(prefix='/faces',tags=['Khuôn mặt — kế thừa nhánh khang'])
-hr_only=roles('hr')
+face_management=roles('admin','hr')
 KIOSK_LABELS = {'on_time': 'Đúng giờ', 'late': 'Đi trễ', 'outside_shift': 'Ngoài ca'}
 
 
@@ -60,7 +60,7 @@ def kiosk_checkout_record(person, current, key):
     return record
 
 @router.get('/profiles')
-def profiles(user=Depends(hr_only)):
+def profiles(user=Depends(face_management)):
     profiles={x['_id']:x for x in store.db.face_profiles.find({}, {'vectors':1,'updated_at':1})}
     return {'enabled':config.FACE_ENABLED,'threshold':config.FACE_THRESHOLD,'minimum_samples':5,
         'items':[{'user_id':x['_id'],'name':x['name'],'code':x['code'],
@@ -70,7 +70,7 @@ def profiles(user=Depends(hr_only)):
 
 @router.post('/{user_id}/enroll')
 @serialized
-def enroll(user_id: str,data: FaceEnroll,user=Depends(hr_only)):
+def enroll(user_id: str,data: FaceEnroll,user=Depends(face_management)):
     target=get('users',user_id)
     if not target['active']:
         raise HTTPException(409,'Nhân viên đã ngừng hoạt động')
@@ -92,7 +92,7 @@ def enroll(user_id: str,data: FaceEnroll,user=Depends(hr_only)):
 
 @router.post('/{user_id}/delete')
 @serialized
-def delete_face(user_id: str,data: ReasonInput,user=Depends(hr_only)):
+def delete_face(user_id: str,data: ReasonInput,user=Depends(face_management)):
     get('users',user_id)
     profile = store.db.face_profiles.find_one_and_delete({'_id':user_id}, projection={'vectors':1})
     store.db.face_attempts.delete_many({'user_id':user_id})

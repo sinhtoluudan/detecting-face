@@ -94,7 +94,7 @@ def test_kiosk_without_personal_assignment(client,login,monkeypatch):
     assert all(r['check_in'] and r['check_out'] for r in mine)
     assert next(r for r in mine if r['status']=='outside_shift')['planned_minutes']==0
     assert client.get('/api/attendance/today').status_code==200
-    assert client.get('/api/faces/profiles').status_code == 403
+    assert client.get('/api/faces/profiles').status_code == 200
 
 
 def test_kiosk_uses_the_profile_shift_on_its_scheduled_days(client, monkeypatch):
@@ -183,17 +183,28 @@ def test_shared_shift_windows(timestamp,status,day):
     assert (actual_day,actual_status)==(day,status)
 
 
-def test_face_enrollment_permission_and_consent(client,login):
-    profile = {'vectors': [[1.0] * 512] * 5}
-    store.db.face_profiles.update_one({'_id': 'user-employee'}, {'$set': profile}, upsert=True)
-    for username in ('employee', 'manager', 'admin'):
+def test_face_enrollment_permission_and_consent(client, login, monkeypatch):
+    for username in ('employee', 'manager'):
         login(username)
         assert client.get('/api/faces/profiles').status_code == 403
         assert client.post('/api/faces/user-employee/enroll', json={'image': 'x'*40, 'consent': True}).status_code == 403
         assert client.post('/api/faces/user-employee/delete', json={'reason': 'Kiểm tra phân quyền'}).status_code == 403
-    login('hr')
-    response = client.get('/api/faces/profiles')
-    assert response.status_code == 200
-    employee = next(row for row in response.json()['items'] if row['user_id'] == 'user-employee')
-    assert employee['samples'] == 5 and 'vectors' not in response.text
-    assert client.post('/api/faces/user-employee/enroll',json={'image':'x'*40,'consent':False}).status_code==422
+
+    vector = np.zeros(512, dtype=np.float32)
+    vector[0] = 1
+    monkeypatch.setattr(routes_face, 'extract', lambda image: (vector, {}, image))
+    for username in ('admin', 'hr'):
+        store.db.face_profiles.insert_one({'_id': 'user-employee', 'vectors': [[1.0] * 512] * 5})
+        actor = login(username)
+        response = client.get('/api/faces/profiles')
+        assert response.status_code == 200
+        employee = next(row for row in response.json()['items'] if row['user_id'] == 'user-employee')
+        assert employee['samples'] == 5 and 'vectors' not in response.text
+        assert client.post('/api/faces/user-employee/enroll', json={'image': 'x'*40, 'consent': False}).status_code == 422
+        saved = client.post('/api/faces/user-employee/enroll', json={'image': 'x'*40, 'consent': True})
+        assert saved.status_code == 200 and saved.json()['samples'] == 6
+        removed = client.post('/api/faces/user-employee/delete', json={'reason': 'Kiểm tra phân quyền'})
+        assert removed.status_code == 200
+        assert not store.db.face_profiles.find_one({'_id': 'user-employee'})
+        actions = store.db.audit.find({'actor_id': actor['id'], 'target': 'user-employee'})
+        assert {row['action'] for row in actions} == {'face.enroll', 'face.delete'}
